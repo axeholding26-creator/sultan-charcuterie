@@ -1,0 +1,44 @@
+name = "butchers-best-helper-api"
+main = "src/index.ts"
+compatibility_date = "2025-01-01"
+compatibility_flags = ["nodejs_compat"]
+
+[observability]
+enabled = true
+
+# ── KV Namespace pour rate-limiting ────────────────────────────────────────
+# Créer avec: wrangler kv namespace create RATE_LIMIT_KV
+[[kv_namespaces]]
+binding = "RATE_LIMIT_KV"
+id = "REMPLACER_PAR_VOTRE_KV_ID"
+preview_id = "REMPLACER_PAR_VOTRE_PREVIEW_KV_ID"
+
+# ── Tâches planifiées (Africa/Douala = UTC+1) ───────────────────────────────
+[triggers]
+crons = [
+  "0 6 * * *",   # 07h00 WAT : alertes expiration + anniversaires (quotidien)
+  "0 */2 * * *", # toutes les 2h : vérification stock bas
+  "0 7 * * 1",   # lundi 08h00 WAT : rapport clients inactifs (hebdo)
+  "30 5 * * *",  # 06h30 WAT : rapport récapitulatif journée précédente
+]
+
+# ── Variables d'environnement non-sensibles ─────────────────────────────────
+[vars]
+APP_ENV = "production"
+APP_VERSION = "1.0.0"
+CORS_ORIGIN = "https://VOTRE_DOMAINE.pages.dev"
+
+# ── Environnement staging ────────────────────────────────────────────────────
+[env.staging]
+name = "butchers-best-helper-api-staging"
+[env.staging.vars]
+APP_ENV = "staging"
+CORS_ORIGIN = "http://localhost:5173"
+
+# ── Secrets (à configurer via: wrangler secret put NOM_SECRET) ──────────────
+# SUPABASE_URL
+# SUPABASE_SERVICE_ROLE_KEY   (clé service_role — jamais exposée au client)
+# SUPABASE_JWT_SECRET         (JWT secret depuis Supabase dashboard > Settings > API)
+# WHATSAPP_TOKEN              (Meta Business token permanent)
+# WHATSAPP_PHONE_NUMBER_ID    (Phone Number ID depuis Meta Business Manager)
+# WHATSAPP_VERIFY_TOKEN       (token de vérification webhook WhatsApp, valeur libre)

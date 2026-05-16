@@ -1,0 +1,25 @@
+# Configuration Caddy pour Butcher's Best Helper
+# Serveur web automatique avec reverse proxy
+
+# Frontend (port 80/443)
+localhost {
+    # Proxy API vers le backend en utilisant le même domaine
+    reverse_proxy /api/* localhost:3001
+
+    # Tout le reste est servi par le frontend
+    reverse_proxy localhost:3000
+
+    # Logs
+    log {
+        output file ./logs/caddy-frontend.log
+        format console
+    }
+
+    # Sécurité de base
+    header {
+        X-Frame-Options "DENY"
+        X-Content-Type-Options "nosniff"
+        Referrer-Policy "no-referrer"
+        Cache-Control "public, max-age=3600"
+    }
+}
