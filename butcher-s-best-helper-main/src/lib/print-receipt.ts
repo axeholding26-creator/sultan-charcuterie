@@ -29,6 +29,8 @@ export type ReceiptItem = {
   subtotal: number;
 };
 
+export type ReceiptPayment = { label: string; amount: number };
+
 export type ReceiptData = {
   shop: ReceiptShop;
   saleId: string;
@@ -40,9 +42,15 @@ export type ReceiptData = {
   pointsEarned: number;
   total: number;
   paymentLabel: string;
+  /** Détail des paiements (mixte ou simple) */
+  payments?: ReceiptPayment[];
   customerName?: string | null;
   cashier?: string | null;
   cashierEmail?: string | null;
+  /** Monnaie à rendre = sum(payments) − total */
+  change?: number;
+  /** Ancien champ cash — conservé pour compatibilité réimpression */
+  cashReceived?: number;
 };
 
 function esc(s: string): string {
@@ -144,13 +152,58 @@ export function buildReceiptHtml(d: ReceiptData, copyLabel?: string, logoDataUrl
   /* ── Logo ────────────────────────────────── */
   .logo-wrap {
     text-align: center;
-    padding: 3px 0 4px;
+    padding: 2px 0 6px;
   }
   .logo {
-    max-width: 100px;
-    max-height: 72px;
+    width: 94%;
+    max-height: 32mm;
     object-fit: contain;
     display: inline-block;
+    /* Logo fond transparent + texte doré :
+       grayscale(1) = tout en niveaux de gris
+       contrast(5)  = pousse les gris vers le noir pur
+       brightness(.5) = assombrit → noir très dense sur papier blanc */
+    filter: grayscale(1) contrast(5) brightness(0.5);
+    -webkit-filter: grayscale(1) contrast(5) brightness(0.5);
+  }
+
+  /* ── Espèces / Monnaie rendue ───────────── */
+  .cash-detail .lr .l { font-size: 8pt; font-weight: 700; }
+  .cash-detail .lr .r { font-size: 8pt; font-weight: 900; }
+  .payment-section { margin: 2px 0; }
+  .rendu-box {
+    text-align: center;
+    font-size: 15pt;
+    font-weight: 900;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+    border: 3px double #000;
+    padding: 5px 0 4px;
+    margin: 5px 0 3px;
+    line-height: 1.2;
+  }
+  .rendu-box.zero {
+    font-size: 14pt;
+    letter-spacing: 1.5px;
+  }
+  .rendu-label {
+    font-size: 7pt;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    text-align: center;
+    color: #333;
+    margin-bottom: 1px;
+  }
+  .payment-digital { text-align: center; }
+  .payment-digital .rendu-box { border-style: solid; }
+  .payment-note {
+    font-size: 7pt;
+    font-weight: 700;
+    color: #555;
+    text-align: center;
+    margin-top: 2px;
+    font-style: italic;
   }
 
   /* ── Étiquette copie ─────────────────────── */
@@ -300,7 +353,7 @@ ${logoDataUrl ? `<div class="logo-wrap"><img src="${logoDataUrl}" class="logo" a
 <div class="meta">
   <div class="lr"><span class="l">Ticket N&deg;</span><span class="r">${esc(ref)}</span></div>
   <div class="lr"><span class="l">Date</span><span class="r">${esc(date)}</span></div>
-  <div class="lr"><span class="l">Paiement</span><span class="r" style="font-weight:900">${esc(d.paymentLabel)}</span></div>
+  <div class="lr"><span class="l">Paiement</span><span class="r" style="font-weight:900">${d.payments && d.payments.length > 1 ? "MIXTE" : esc(d.paymentLabel)}</span></div>
   ${d.customerName  ? `<div class="lr"><span class="l">Client</span><span class="r">${esc(d.customerName)}</span></div>`         : ""}
   ${d.cashier       ? `<div class="lr"><span class="l">Caissier</span><span class="r">${esc(d.cashier)}</span></div>`             : ""}
 </div>
@@ -334,6 +387,40 @@ ${itemsHtml}
   ${d.pointsEarned > 0 ? `<div class="lr"><span class="l">Points gagn&eacute;s</span><span class="r">+${d.pointsEarned} pts</span></div>` : ""}
 </div>
 
+<hr class="solid"/>
+
+<!-- Section Paiement détaillé -->
+<div class="payment-section">
+  ${d.payments && d.payments.length > 0 ? `
+    <div class="cash-detail">
+      ${d.payments.map((p) => `<div class="lr"><span class="l">${esc(p.label)}</span><span class="r">${esc(fmt(p.amount))}</span></div>`).join("")}
+      ${d.payments.length > 1 ? `
+        <div class="dash"></div>
+        <div class="lr"><span class="l" style="font-size:7.5pt">Total re&ccedil;u</span><span class="r">${esc(fmt(d.payments.reduce((s, p) => s + p.amount, 0)))}</span></div>
+      ` : ""}
+      ${(d.change ?? 0) > 0 ? `
+        <div class="rendu-label">Monnaie &agrave; rendre</div>
+        <div class="rendu-box">${esc(fmt(d.change!))}</div>
+      ` : `
+        <div class="rendu-label">Reste &agrave; rembourser</div>
+        <div class="rendu-box zero">0 XAF</div>
+      `}
+    </div>
+  ` : d.cashReceived && d.cashReceived > 0 ? `
+    <div class="cash-detail">
+      <div class="lr"><span class="l">Esp&egrave;ces remises</span><span class="r">${esc(fmt(d.cashReceived))}</span></div>
+      <div class="rendu-label">Monnaie &agrave; rendre</div>
+      <div class="rendu-box">${esc(fmt(d.change ?? 0))}</div>
+    </div>
+  ` : `
+    <div class="payment-digital">
+      <div class="rendu-label">Reste &agrave; rembourser</div>
+      <div class="rendu-box zero">0 XAF</div>
+      <div class="payment-note">Paiement exact &mdash; Aucune monnaie &agrave; rendre</div>
+    </div>
+  `}
+</div>
+
 <hr class="dash"/>
 
 <div class="footer">
@@ -353,7 +440,7 @@ export type ZReportData = {
   cashier?: string | null;
   count: number;
   total: number;
-  rows: { label: string; count: number; total: number }[];
+  rows: { label: string; count: number; total: number; isHeader?: boolean }[];
 };
 
 export function buildZReportHtml(d: ZReportData, logoDataUrl?: string | null): string {
@@ -361,8 +448,9 @@ export function buildZReportHtml(d: ZReportData, logoDataUrl?: string | null): s
   const shopName = (d.shop.shop_name || "Sultan Charcuterie")
     .replace(/boucherie delba/gi, "Sultan Charcuterie");
 
-  const rowsHtml = d.rows.map((r) => `
-    <div class="lr">
+  const rowsHtml = d.rows.map((r) => r.isHeader
+    ? `<div class="section-hd">${esc(r.label)}</div>`
+    : `<div class="lr">
       <span class="l">${esc(r.label)}</span>
       <span class="cnt">${r.count}&nbsp;vte${r.count > 1 ? "s" : ""}</span>
       <span class="r">${esc(fmt(r.total))}</span>
@@ -389,8 +477,8 @@ export function buildZReportHtml(d: ZReportData, logoDataUrl?: string | null): s
   .lr .l   { flex: 1; min-width: 0; overflow-wrap: break-word; }
   .lr .cnt { white-space: nowrap; text-align: center; font-size: 6.5pt; color: #555; width: 36px; }
   .lr .r   { white-space: nowrap; text-align: right; font-weight: 700; }
-  .logo-wrap { text-align: center; padding: 3px 0 4px; }
-  .logo { max-width: 100px; max-height: 72px; object-fit: contain; display: inline-block; }
+  .logo-wrap { text-align: center; padding: 2px 0 6px; }
+  .logo { width: 94%; max-height: 32mm; object-fit: contain; display: inline-block; filter: grayscale(1) contrast(5) brightness(0.5); -webkit-filter: grayscale(1) contrast(5) brightness(0.5); }
   .header { text-align: center; padding: 2px 0 3px; }
   .shop-frame { border-top: 2px solid #000; border-bottom: 2px solid #000; padding: 3px 0; margin: 2px 0; }
   .shop-name { font-size: 11pt; font-weight: 900; text-transform: uppercase; letter-spacing: 0.8px; }
@@ -412,6 +500,7 @@ export function buildZReportHtml(d: ZReportData, logoDataUrl?: string | null): s
     border: 2px solid #000; padding: 4px 0; margin: 5px 0 3px;
   }
   .footer { text-align: center; font-size: 7pt; color: #444; padding: 2px 0; }
+  .section-hd { font-weight: 900; font-size: 7pt; text-transform: uppercase; letter-spacing: 1.5px; padding: 4px 0 1px; border-top: 1px dashed #000; margin-top: 3px; }
   @media screen {
     body { width: 58mm; margin: 24px auto; padding: 6px; border: 1px solid #ccc; box-shadow: 0 4px 20px rgba(0,0,0,.12); }
   }

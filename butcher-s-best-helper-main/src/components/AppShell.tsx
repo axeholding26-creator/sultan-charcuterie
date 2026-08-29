@@ -39,7 +39,7 @@ export function AppShell({ children, title, subtitle, actions }: { children: Rea
             {actions && <div className="shrink-0">{actions}</div>}
           </div>
         </header>
-        <div className="p-4 lg:p-8">{children}</div>
+        <div className="p-4 lg:p-8" style={{ animation: "sultan-slide-up 0.35s ease-out both" }}>{children}</div>
       </main>
     </div>
   );

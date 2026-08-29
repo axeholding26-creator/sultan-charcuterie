@@ -14,7 +14,7 @@ import { cn } from "@/lib/utils";
 
 export const Route = createFileRoute("/shop-orders")({ component: ShopOrdersPage });
 
-type Product = { id: string; name: string; unit: string; sale_price: number; stock_quantity: number; category: string; active: boolean };
+type Product = { id: string; name: string; unit: string; sale_price: number; stock_quantity: number; category: string; active: boolean; barcode_scale_prefix: string | null };
 type CartItem = { product: Product; quantity: number };
 type Customer = { id: string; full_name: string; phone: string | null; loyalty_points: number };
 type ShopOrder = {
@@ -67,10 +67,24 @@ function ShopOrdersPage() {
   useEffect(() => { void load(); }, []);
   useEffect(() => { if (window.innerWidth >= 1024) searchRef.current?.focus(); }, []);
 
+  // Matching sur 7 premiers chiffres, fallback sur 6
+  const findByBarcode = (scanned: string) =>
+    products.find((p) => p.barcode_scale_prefix && p.barcode_scale_prefix.slice(0, 7) === scanned.slice(0, 7)) ??
+    products.find((p) => p.barcode_scale_prefix && p.barcode_scale_prefix.slice(0, 6) === scanned.slice(0, 6));
+
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
+    const q = search.trim();
     if (!q) return products;
-    return products.filter((p) => p.name.toLowerCase().includes(q) || (p.category ?? "").toLowerCase().includes(q));
+    if (/^\d+$/.test(q) && q.length >= 6) {
+      const match =
+        products.find((p) => p.barcode_scale_prefix && p.barcode_scale_prefix.slice(0, 7) === q.slice(0, 7)) ??
+        products.find((p) => p.barcode_scale_prefix && p.barcode_scale_prefix.slice(0, 6) === q.slice(0, 6));
+      if (match) return [match];
+    }
+    return products.filter((p) =>
+      p.name.toLowerCase().includes(q.toLowerCase()) ||
+      (p.category ?? "").toLowerCase().includes(q.toLowerCase())
+    );
   }, [products, search]);
 
   // Suggestions clients filtrées
@@ -101,8 +115,12 @@ function ShopOrdersPage() {
   };
 
   const onSearchKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === "Enter" && filtered[0]) addToCart(filtered[0]);
-    else if (e.key === "Escape") setSearch("");
+    if (e.key === "Escape") { setSearch(""); return; }
+    if (e.key !== "Enter") return;
+    const q = e.currentTarget.value.trim();
+    if (!q) return;
+    if (filtered[0]) { addToCart(filtered[0]); return; }
+    toast.error(`Produit introuvable : ${q}`);
   };
 
   const selectCustomer = (c: Customer) => {
@@ -301,9 +319,18 @@ function ShopOrdersPage() {
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground" />
             <Input
               ref={searchRef}
-              placeholder="Rechercher un produit (Entrée pour ajouter)…"
+              placeholder="Rechercher ou scanner un produit…"
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                const val = e.target.value;
+                const digits = val.replace(/\D/g, "");
+                // Saisie numérique (scan balance) → conserver le code EAN-13 complet (13 chiffres max)
+                if (digits.length > 0 && digits === val.trim()) {
+                  setSearch(digits.slice(0, 13));
+                } else {
+                  setSearch(val);
+                }
+              }}
               onKeyDown={onSearchKey}
               className="pl-9"
             />

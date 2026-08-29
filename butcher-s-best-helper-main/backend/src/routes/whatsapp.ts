@@ -1,7 +1,8 @@
 import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
+import { z } from 'zod'
 import type { AppContext } from '../types/index.js'
-import { SendWhatsAppSchema, BroadcastWhatsAppSchema, PaginationSchema } from '../schemas/index.js'
+import { SendWhatsAppSchema, BroadcastWhatsAppSchema, PaginationSchema, UuidSchema } from '../schemas/index.js'
 import { WhatsAppService } from '../services/whatsapp.js'
 import { Errors } from '../lib/errors.js'
 import { requireAuth, requireRole } from '../middleware/auth.js'
@@ -85,7 +86,7 @@ whatsappRoutes.post('/broadcast', requireRole('admin', 'manager'), zValidator('j
   const segFilters = []
   segFilters.push(db`phone IS NOT NULL`)
   if (segment === 'vip') segFilters.push(db`total_spent >= 50000`)
-  else if (segment === 'inactive') {
+  else if (segment === 'inactive_30d') {
     const cutoff = new Date(today); cutoff.setDate(cutoff.getDate() - 30)
     segFilters.push(db`last_visit_at < ${cutoff.toISOString()}`)
   } else if (segment === 'birthday') {
@@ -137,6 +138,66 @@ whatsappRoutes.get('/webhook', async (c) => {
 // ── POST /whatsapp/webhook ────────────────────────────────────────────────
 whatsappRoutes.post('/webhook', async (c) => {
   const body = await c.req.json()
-  console.log('[WA Webhook] Incoming:', JSON.stringify(body))
+  // Log only metadata to avoid storing sensitive data
+  console.log('[WA Webhook] Entry:', {
+    entry_count: (body.entry as any[])?.length,
+    change_type: (body.entry?.[0]?.changes?.[0]?.field),
+    timestamp: (body.entry?.[0]?.time)
+  })
   return c.json({ status: 'received' })
+})
+
+// ── POST /whatsapp/campaigns (créer) ──────────────────────────────────────
+whatsappRoutes.post('/campaigns', requireRole('admin', 'manager'), zValidator('json', z.object({
+  name: z.string().min(1).max(100),
+  message_template: z.string().min(1).max(4096),
+  segment: z.enum(['all', 'vip', 'inactive_30d', 'birthday', 'high_points']),
+})), async (c) => {
+  const db = c.get('db')
+  const user = c.get('user')
+  const body = c.req.valid('json')
+
+  const [campaign] = await db`
+    INSERT INTO whatsapp_campaigns (name, message_template, segment, created_by)
+    VALUES (${body.name}, ${body.message_template}, ${body.segment}, ${user.id})
+    RETURNING *
+  `
+  return c.json(campaign, 201)
+})
+
+// ── PUT /whatsapp/campaigns/:id (éditer) ──────────────────────────────────
+whatsappRoutes.put('/campaigns/:id', requireRole('admin', 'manager'), zValidator('param', z.object({ id: UuidSchema })), zValidator('json', z.object({
+  name: z.string().min(1).max(100).optional(),
+  message_template: z.string().min(1).max(4096).optional(),
+  segment: z.enum(['all', 'vip', 'inactive_30d', 'birthday', 'high_points']).optional(),
+})), async (c) => {
+  const db = c.get('db')
+  const { id } = c.req.valid('param')
+  const body = c.req.valid('json')
+
+  const [existing] = await db`SELECT id FROM whatsapp_campaigns WHERE id = ${id}`
+  if (!existing) throw Errors.notFound('Campagne WhatsApp')
+
+  const [campaign] = await db`
+    UPDATE whatsapp_campaigns
+    SET
+      name = COALESCE(${body.name ?? null}, name),
+      message_template = COALESCE(${body.message_template ?? null}, message_template),
+      segment = COALESCE(${body.segment ?? null}, segment)
+    WHERE id = ${id}
+    RETURNING *
+  `
+  return c.json(campaign)
+})
+
+// ── DELETE /whatsapp/campaigns/:id (supprimer) ────────────────────────────
+whatsappRoutes.delete('/campaigns/:id', requireRole('admin', 'manager'), zValidator('param', z.object({ id: UuidSchema })), async (c) => {
+  const db = c.get('db')
+  const { id } = c.req.valid('param')
+
+  const [existing] = await db`SELECT id FROM whatsapp_campaigns WHERE id = ${id}`
+  if (!existing) throw Errors.notFound('Campagne WhatsApp')
+
+  await db`DELETE FROM whatsapp_campaigns WHERE id = ${id}`
+  return c.json({ success: true })
 })

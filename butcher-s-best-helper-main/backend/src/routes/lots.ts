@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import type { AppContext } from '../types/index.js'
-import { CreateMeatLotSchema, UpdateMeatLotSchema, CreateCuttingSchema, PaginationSchema } from '../schemas/index.js'
+import { CreateMeatLotSchema, UpdateMeatLotSchema, CreateCuttingSchema, LotsQuerySchema } from '../schemas/index.js'
 import { Errors } from '../lib/errors.js'
 import { requireAuth, requireRole } from '../middleware/auth.js'
 
@@ -9,16 +9,16 @@ export const lotsRoutes = new Hono<AppContext>()
 lotsRoutes.use('*', requireAuth)
 
 // ── GET /lots ─────────────────────────────────────────────────────────────
-lotsRoutes.get('/', zValidator('query', PaginationSchema), async (c) => {
+lotsRoutes.get('/', zValidator('query', LotsQuerySchema), async (c) => {
   const db = c.get('db')
-  const { page, limit } = c.req.valid('query')
+  const { page, limit, from, to, status, animal_type } = c.req.valid('query')
   const offset = (page - 1) * limit
-  const status = c.req.query('status')
-  const animal_type = c.req.query('animal_type')
 
   const filters = []
   if (status) filters.push(db`ml.status = ${status}`)
   if (animal_type) filters.push(db`ml.animal_type = ${animal_type}`)
+  if (from) filters.push(db`ml.created_at::date >= ${from}::date`)
+  if (to) filters.push(db`ml.created_at::date <= ${to}::date`)
 
   const where = filters.length > 0
     ? db`WHERE ${filters.reduce((a, b) => db`${a} AND ${b}`)}`
@@ -79,7 +79,7 @@ lotsRoutes.get('/:id', async (c) => {
 })
 
 // ── POST /lots ────────────────────────────────────────────────────────────
-lotsRoutes.post('/', requireRole('admin', 'manager'), zValidator('json', CreateMeatLotSchema), async (c) => {
+lotsRoutes.post('/', requireRole('admin', 'manager', 'employee'), zValidator('json', CreateMeatLotSchema), async (c) => {
   const db = c.get('db')
   const body = c.req.valid('json')
 
@@ -91,12 +91,30 @@ lotsRoutes.post('/', requireRole('admin', 'manager'), zValidator('json', CreateM
 })
 
 // ── PUT /lots/:id ─────────────────────────────────────────────────────────
-lotsRoutes.put('/:id', requireRole('admin', 'manager'), zValidator('json', UpdateMeatLotSchema), async (c) => {
+lotsRoutes.put('/:id', requireRole('admin'), zValidator('json', UpdateMeatLotSchema), async (c) => {
   const db = c.get('db')
   const body = c.req.valid('json')
   const [data] = await db`UPDATE meat_lots SET ${db(body)} WHERE id = ${c.req.param('id')} RETURNING *`
   if (!data) throw Errors.notFound('Lot de viande')
   return c.json(data)
+})
+
+// ── DELETE /lots/:id ─────────────────────────────────────────────────────
+lotsRoutes.delete('/:id', requireRole('admin'), async (c) => {
+  const db = c.get('db')
+  const lotId = c.req.param('id')
+
+  const [lot] = await db`SELECT * FROM meat_lots WHERE id = ${lotId}`
+  if (!lot) throw Errors.notFound('Lot de viande')
+
+  // Restaurer le stock pour chaque découpe de ce lot
+  const cuttings = await db`SELECT product_id, quantity_produced FROM cutting_operations WHERE lot_id = ${lotId}`
+  for (const c of cuttings) {
+    await db`SELECT decrement_stock(${c.product_id}::uuid, ${c.quantity_produced}::numeric)`
+  }
+
+  await db`DELETE FROM meat_lots WHERE id = ${lotId}`
+  return c.json({ success: true, message: 'Lot supprimé et stock restauré' })
 })
 
 // ── POST /lots/:id/cuttings ───────────────────────────────────────────────

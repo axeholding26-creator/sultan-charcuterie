@@ -40,7 +40,7 @@ function SuppliersPage() {
       actions={<Dialog open={open} onOpenChange={(v) => { setOpen(v); if (!v) setEditing(null); }}>
         <DialogTrigger asChild><Button onClick={() => setEditing(null)}><Plus className="h-4 w-4 mr-1.5" />Nouveau fournisseur</Button></DialogTrigger>
         <DialogContent className="max-w-lg"><DialogHeader><DialogTitle>{editing ? "Modifier" : "Nouveau fournisseur"}</DialogTitle></DialogHeader>
-          <SupplierForm initial={editing} onDone={() => { setOpen(false); setEditing(null); void load(); }} /></DialogContent>
+          <SupplierForm key={editing?.id ?? "new"} initial={editing} onDone={() => { setOpen(false); setEditing(null); void load(); }} /></DialogContent>
       </Dialog>}>
       <Card className="overflow-hidden p-0">
         <table className="w-full text-sm">

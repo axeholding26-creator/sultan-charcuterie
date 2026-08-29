@@ -2,7 +2,9 @@ module.exports = {
   apps: [
     {
       name: 'butcher-backend',
-      script: 'backend/src/index.ts',
+      script: 'cmd.exe',
+      args: '/c npx tsx src/index.ts',
+      cwd: './backend',
       instances: 1,
       exec_mode: 'fork',
       env: {
@@ -15,9 +17,9 @@ module.exports = {
         PORT: 3001,
         CORS_ORIGIN: 'http://localhost:3000'
       },
-      error_file: './logs/backend-error.log',
-      out_file: './logs/backend-out.log',
-      log_file: './logs/backend.log',
+      error_file: '../logs/backend-error.log',
+      out_file: '../logs/backend-out.log',
+      log_file: '../logs/backend.log',
       time: true,
       watch: false,
       max_memory_restart: '1G',
@@ -25,17 +27,12 @@ module.exports = {
     },
     {
       name: 'butcher-frontend',
-      script: 'npm',
-      args: 'run preview',
+      script: 'cmd.exe',
+      args: '/c npm.cmd run start:frontend',
       instances: 1,
       exec_mode: 'fork',
       env: {
-        NODE_ENV: 'production',
-        PORT: 3002
-      },
-      env_production: {
-        NODE_ENV: 'production',
-        PORT: 3002
+        NODE_ENV: 'production'
       },
       error_file: './logs/frontend-error.log',
       out_file: './logs/frontend-out.log',
@@ -54,13 +51,7 @@ module.exports = {
         NODE_ENV: 'production',
         PORT: 3000,
         BACKEND_PORT: 3001,
-        FRONTEND_PORT: 3002
-      },
-      env_production: {
-        NODE_ENV: 'production',
-        PORT: 3000,
-        BACKEND_PORT: 3001,
-        FRONTEND_PORT: 3002
+        FRONTEND_PORT: 4173
       },
       error_file: './logs/proxy-error.log',
       out_file: './logs/proxy-out.log',

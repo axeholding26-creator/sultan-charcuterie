@@ -1,5 +1,5 @@
 import { Link, useLocation, useNavigate } from "@tanstack/react-router";
-import { LayoutDashboard, Package, Boxes, ShoppingCart, Users, Truck, ClipboardList, CalendarHeart, ScrollText, MessageCircle, BarChart3, Settings, LogOut, ShieldCheck, UserCog, User, UtensilsCrossed, Send } from "lucide-react";
+import { LayoutDashboard, Package, Boxes, ShoppingCart, Users, Truck, ClipboardList, CalendarHeart, ScrollText, MessageCircle, BarChart3, Settings, LogOut, ShieldCheck, UserCog, User, UtensilsCrossed, Send, Zap, ShoppingBag, BadgeDollarSign, UsersRound } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { clearAuth } from "@/lib/api";
 import { useAuth } from "@/hooks/useAuth";
@@ -44,8 +44,14 @@ const nav: { section: string; items: { to: string; label: string; icon: typeof L
     { to: "/suppliers", label: "Fournisseurs", icon: Truck, roles: ["admin", "manager", "employee"] },
     { to: "/purchase-orders", label: "Commandes d'achat", icon: ClipboardList, roles: ["admin", "manager", "employee"] },
   ]},
-  { section: "Stand Shawarma", items: [
-    { to: "/shawarma-stand", label: "Gestion Shawarma", icon: UtensilsCrossed, roles: ["admin", "shawarma"] },
+  { section: "Stands & Modules", items: [
+    { to: "/shawarma-stand", label: "Stand Shawarma",    icon: UtensilsCrossed, roles: ["admin", "manager", "employee", "shawarma"] },
+    { to: "/alimentation",   label: "Alimentation",      icon: ShoppingBag,     roles: ["admin", "manager", "employee"] },
+  ]},
+  { section: "Finance & RH", items: [
+    { to: "/investments", label: "Investissements", icon: BadgeDollarSign, roles: ["admin", "manager"] },
+    { to: "/operating-expenses", label: "Charges d'exploitation", icon: Zap, roles: ["admin", "manager", "employee"] },
+    { to: "/hr", label: "Ressources Humaines", icon: UsersRound, roles: ["admin", "manager"] },
   ]},
   { section: "Configuration", items: [
     { to: "/settings", label: "Paramètres", icon: Settings, roles: ["admin"] },

@@ -16,13 +16,11 @@ suppliersRoutes.get('/', zValidator('query', PaginationSchema), async (c) => {
   const search = c.req.query('search')
   const halal = c.req.query('halal_only')
 
-  const filters = []
+  const filters = [db`active = true`]
   if (search) filters.push(db`name ILIKE ${'%' + search + '%'}`)
   if (halal === 'true') filters.push(db`is_halal_certified = true`)
 
-  const where = filters.length > 0
-    ? db`WHERE ${filters.reduce((a, b) => db`${a} AND ${b}`)}`
-    : db``
+  const where = db`WHERE ${filters.reduce((a, b) => db`${a} AND ${b}`)}`
 
   const rows = await db`
     SELECT *, COUNT(*) OVER() AS _total

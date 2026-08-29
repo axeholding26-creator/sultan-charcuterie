@@ -1,7 +1,7 @@
 import { Hono } from 'hono'
 import { zValidator } from '@hono/zod-validator'
 import type { AppContext } from '../types/index.js'
-import { CreateSaleSchema, SalesQuerySchema } from '../schemas/index.js'
+import { CreateSaleSchema, SalesQuerySchema, UpdateSaleSchema } from '../schemas/index.js'
 import { InventoryService } from '../services/inventory.js'
 import { LoyaltyService } from '../services/loyalty.js'
 import { Errors } from '../lib/errors.js'
@@ -14,7 +14,7 @@ salesRoutes.use('*', requireAuth)
 // ── GET /sales ────────────────────────────────────────────────────────────
 salesRoutes.get('/', zValidator('query', SalesQuerySchema), async (c) => {
   const db = c.get('db')
-  const { page, limit, from, to, payment_method, customer_id, cashier_id } = c.req.valid('query')
+  const { page, limit, from, to, payment_method, customer_id, cashier_id, flagged } = c.req.valid('query')
   const offset = (page - 1) * limit
 
   const filters = []
@@ -23,6 +23,7 @@ salesRoutes.get('/', zValidator('query', SalesQuerySchema), async (c) => {
   if (payment_method) filters.push(db`s.payment_method = ${payment_method}`)
   if (customer_id) filters.push(db`s.customer_id = ${customer_id}::uuid`)
   if (cashier_id) filters.push(db`s.cashier_id = ${cashier_id}::uuid`)
+  if (flagged !== undefined) filters.push(db`s.flagged = ${flagged}`)
 
   const where = filters.length > 0
     ? db`WHERE ${filters.reduce((a, b) => db`${a} AND ${b}`)}`
@@ -34,7 +35,7 @@ salesRoutes.get('/', zValidator('query', SalesQuerySchema), async (c) => {
       json_build_object('id', c.id, 'full_name', c.full_name, 'phone', c.phone) AS customers,
       COALESCE(
         json_agg(
-          json_build_object('id', si.id, 'product_name', si.product_name, 'quantity', si.quantity, 'unit_price', si.unit_price, 'subtotal', si.subtotal, 'lot_id', si.lot_id)
+          json_build_object('id', si.id, 'product_id', si.product_id, 'product_name', si.product_name, 'quantity', si.quantity, 'unit_price', si.unit_price, 'subtotal', si.subtotal, 'lot_id', si.lot_id)
         ) FILTER (WHERE si.id IS NOT NULL), '[]'
       ) AS sale_items,
       COUNT(*) OVER() AS _total
@@ -63,6 +64,7 @@ salesRoutes.get('/summary/daily', async (c) => {
     SELECT total, discount, payment_method, points_earned, points_used
     FROM sales
     WHERE created_at >= ${from} AND created_at <= ${to}
+      AND flagged = false
   `
 
   const byPayment: Record<string, number> = {}
@@ -101,7 +103,11 @@ salesRoutes.get('/:id', async (c) => {
             'unit', p.unit
           )
         ) FILTER (WHERE si.id IS NOT NULL), '[]'
-      ) AS sale_items
+      ) AS sale_items,
+      (
+        SELECT COALESCE(json_agg(json_build_object('method', sp.payment_method, 'amount', sp.amount) ORDER BY sp.created_at), '[]')
+        FROM sale_payments sp WHERE sp.sale_id = s.id
+      ) AS payments
     FROM sales s
     LEFT JOIN customers cu ON cu.id = s.customer_id
     LEFT JOIN sale_items si ON si.sale_id = s.id
@@ -139,17 +145,30 @@ salesRoutes.post('/', zValidator('json', CreateSaleSchema), async (c) => {
   const totalDiscount = body.discount + loyaltyDiscount
   const total = Math.max(0, subtotal - totalDiscount)
 
-  // Tout dans une transaction — si quoi que ce soit échoue, aucune donnée n'est persistée
+  const totalPaid = body.payments.reduce((s, p) => s + p.amount, 0)
+  if (totalPaid < total - 1) throw Errors.badRequest(`Montant insuffisant : reçu ${totalPaid} XAF pour un total de ${total} XAF`)
+
+  // 'mixte' si plusieurs modes, sinon le mode unique
+  const effectivePaymentMethod = body.payments.length === 1 ? body.payments[0].method : 'mixte'
+
   const { sale, saleItems, customer, pointsEarned } = await db.begin(async (tx) => {
     const txInventory = new InventoryService(tx as any)
     const txLoyalty = new LoyaltyService(tx as any, settings as any)
 
     const [sale] = await tx`
       INSERT INTO sales (cashier_id, customer_id, total, discount, payment_method, points_used, points_earned)
-      VALUES (${user.id}, ${body.customer_id ?? null}, ${total}, ${totalDiscount}, ${body.payment_method}, ${body.points_used}, 0)
+      VALUES (${user.id}, ${body.customer_id ?? null}, ${total}, ${totalDiscount}, ${effectivePaymentMethod}, ${body.points_used}, 0)
       RETURNING *
     `
     if (!sale) throw Errors.internal('Erreur enregistrement vente')
+
+    // Détail des paiements
+    const paymentRows = body.payments.map((p) => ({
+      sale_id: sale.id,
+      payment_method: p.method,
+      amount: p.amount,
+    }))
+    await tx`INSERT INTO sale_payments ${tx(paymentRows)}`
 
     const saleItems = body.items.map((item) => ({
       sale_id: sale.id,
@@ -213,7 +232,8 @@ salesRoutes.post('/', zValidator('json', CreateSaleSchema), async (c) => {
         discount: body.discount,
         loyalty_discount: loyaltyDiscount,
         total,
-        payment_method: body.payment_method,
+        payments: body.payments,
+        payment_method: effectivePaymentMethod,
         points_used: body.points_used,
         points_earned: pointsEarned,
         customer_name: (customer as any)?.full_name ?? null,
@@ -223,6 +243,151 @@ salesRoutes.post('/', zValidator('json', CreateSaleSchema), async (c) => {
     },
     201,
   )
+})
+
+// ── POST /sales/:id/flag ──────────────────────────────────────────────────
+salesRoutes.post('/:id/flag', async (c) => {
+  const db = c.get('db')
+  const body = await c.req.json().catch(() => ({})) as { reason?: string }
+  const [sale] = await db`
+    UPDATE sales SET flagged = true, flag_reason = ${body.reason ?? ''} WHERE id = ${c.req.param('id')} RETURNING id
+  `
+  if (!sale) throw Errors.notFound('Vente')
+  return c.json({ success: true })
+})
+
+// ── DELETE /sales/:id/flag ────────────────────────────────────────────────
+salesRoutes.delete('/:id/flag', requireRole('admin', 'manager'), async (c) => {
+  const db = c.get('db')
+  await db`UPDATE sales SET flagged = false, flag_reason = null WHERE id = ${c.req.param('id')}`
+  return c.json({ success: true })
+})
+
+// ── PATCH /sales/:id/flag ── signaler ou désignaler (route unifiée) ───────
+salesRoutes.patch('/:id/flag', async (c) => {
+  const db = c.get('db')
+  const user = c.get('user')
+  const saleId = c.req.param('id')
+  const body = await c.req.json().catch(() => ({})) as { reason?: string | null }
+
+  if (body.reason === null || body.reason === undefined || body.reason === '') {
+    if (user.role !== 'admin' && user.role !== 'manager') {
+      return c.json({ error: 'Accès refusé — admin ou gérant requis pour désignaler' }, 403)
+    }
+    await db`UPDATE sales SET flagged = false, flag_reason = null WHERE id = ${saleId}`
+  } else {
+    const [sale] = await db`
+      UPDATE sales SET flagged = true, flag_reason = ${body.reason} WHERE id = ${saleId} RETURNING id
+    `
+    if (!sale) throw Errors.notFound('Vente')
+  }
+  return c.json({ success: true })
+})
+
+// ── GET /sales/:id/modifications ─────────────────────────────────────────
+salesRoutes.get('/:id/modifications', async (c) => {
+  const db = c.get('db')
+  const mods = await db`
+    SELECT sm.*, u.full_name AS modifier_name
+    FROM sale_modifications sm
+    LEFT JOIN users u ON u.id = sm.modified_by
+    WHERE sm.sale_id = ${c.req.param('id')}
+    ORDER BY sm.modified_at DESC
+  `
+  return c.json(mods)
+})
+
+// ── PUT /sales/:id ─── Modification d'un ticket ───────────────────────────
+salesRoutes.put('/:id', requireRole('admin', 'manager'), zValidator('json', UpdateSaleSchema), async (c) => {
+  const db = c.get('db')
+  const user = c.get('user')
+  const saleId = c.req.param('id')
+  const body = c.req.valid('json')
+
+  // Récupérer la vente actuelle avec ses articles (product_id nécessaire pour restaurer le stock)
+  const [sale] = await db`
+    SELECT s.*,
+      COALESCE(
+        json_agg(json_build_object('product_id', si.product_id::text, 'quantity', si.quantity, 'product_name', si.product_name))
+        FILTER (WHERE si.id IS NOT NULL), '[]'
+      ) AS sale_items
+    FROM sales s
+    LEFT JOIN sale_items si ON si.sale_id = s.id
+    WHERE s.id = ${saleId}
+    GROUP BY s.id
+  `
+  if (!sale) throw Errors.notFound('Vente')
+
+  const subtotal = body.items.reduce((s, i) => s + i.quantity * i.unit_price, 0)
+  const total = Math.max(0, subtotal - body.discount)
+
+  const oldItems = sale.sale_items as Array<{ product_id: string | null; quantity: number; product_name: string }>
+  const isPosSale = !sale.source || sale.source === 'pos'
+
+  await db.begin(async (tx) => {
+    const txInventory = new InventoryService(tx as any)
+
+    let productMap = new Map<string, { name: string; stock: number; unit: string }>()
+
+    if (isPosSale) {
+      // 1. Restaurer le stock des anciens articles boucherie
+      await txInventory.restoreStock(oldItems, saleId, user.id)
+
+      // 2. Valider les nouveaux articles (stock dispo après restauration)
+      productMap = await txInventory.validateStock(body.items as any)
+    }
+
+    // 3. Supprimer anciens articles et paiements
+    await tx`DELETE FROM sale_items WHERE sale_id = ${saleId}`
+    await tx`DELETE FROM sale_payments WHERE sale_id = ${saleId}`
+
+    // 4. Insérer les nouveaux articles
+    const newSaleItems = body.items.map((item) => ({
+      sale_id: saleId,
+      product_id: item.product_id ?? null,
+      product_name: (item.product_id && productMap.has(item.product_id))
+        ? productMap.get(item.product_id)!.name
+        : (item.product_name ?? 'Article'),
+      quantity: item.quantity,
+      unit_price: item.unit_price,
+      subtotal: item.quantity * item.unit_price,
+      lot_id: item.lot_id ?? null,
+    }))
+    await tx`INSERT INTO sale_items ${tx(newSaleItems)}`
+
+    // 5. Insérer le nouveau paiement
+    await tx`
+      INSERT INTO sale_payments (sale_id, payment_method, amount)
+      VALUES (${saleId}, ${body.payment_method}, ${total})
+    `
+
+    if (isPosSale) {
+      // 6. Déduire le nouveau stock boucherie uniquement
+      await txInventory.deductStock(body.items as any, saleId, user.id)
+    }
+
+    // 7. Mettre à jour la vente
+    await tx`
+      UPDATE sales
+      SET total = ${total}, discount = ${body.discount}, payment_method = ${body.payment_method},
+          modified_count = modified_count + 1
+      WHERE id = ${saleId}
+    `
+
+    // 8. Journaliser la modification
+    await tx`
+      INSERT INTO sale_modifications
+        (sale_id, modified_by, reason, old_total, new_total, old_payment_method, new_payment_method, old_items, new_items)
+      VALUES (
+        ${saleId}, ${user.id}, ${body.reason},
+        ${Number(sale.total)}, ${total},
+        ${String(sale.payment_method)}, ${body.payment_method},
+        ${tx.json(oldItems)}, ${tx.json(newSaleItems)}
+      )
+    `
+  })
+
+  return c.json({ success: true, message: 'Vente modifiée et stock ajusté' })
 })
 
 // ── DELETE /sales/:id ─────────────────────────────────────────────────────

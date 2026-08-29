@@ -21,7 +21,10 @@ const ROUTE_ACCESS: Record<string, Role[]> = {
   "/purchase-orders": ["admin", "manager", "employee"],
   "/whatsapp": ["admin", "manager", "employee"],
   "/settings": ["admin"],
-  "/shawarma-stand": ["admin", "shawarma"],
+  "/investments": ["admin", "manager"],
+  "/hr": ["admin", "manager"],
+  "/shawarma-stand": ["admin", "manager", "employee", "shawarma"],
+  "/alimentation":   ["admin", "manager", "employee"],
   "/shop-orders": ["admin", "manager", "employee"],
 };
 

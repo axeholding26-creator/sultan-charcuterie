@@ -40,8 +40,9 @@ export class InventoryService {
     }
   }
 
-  async restoreStock(items: Array<{ product_id: string; quantity: number }>, saleId: string, userId: string): Promise<void> {
+  async restoreStock(items: Array<{ product_id: string | null; quantity: number }>, saleId: string, userId: string): Promise<void> {
     for (const item of items) {
+      if (!item.product_id) continue // articles shawarma sans produit lié (product_id NULL)
       await this.db`SELECT increment_stock(${item.product_id}::uuid, ${item.quantity}::numeric)`
       await this.db`
         INSERT INTO stock_movements (product_id, movement_type, quantity, note, created_by)

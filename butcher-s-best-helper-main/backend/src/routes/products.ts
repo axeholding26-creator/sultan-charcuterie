@@ -51,6 +51,36 @@ productsRoutes.get('/categories', async (c) => {
   return c.json(rows.map((r: any) => r.category))
 })
 
+// ── GET /products/scan/:barcode ── Résolution EAN-13 balance ──────────────
+productsRoutes.get('/scan/:barcode', async (c) => {
+  const db = c.get('db')
+  const barcode = c.req.param('barcode')
+
+  if (!/^\d{13}$/.test(barcode)) throw Errors.badRequest('Code-barre invalide — format EAN-13 (13 chiffres) attendu')
+
+  // 1. Recherche exacte sur le code 13 chiffres complet
+  let [product] = await db`
+    SELECT * FROM products
+    WHERE barcode_scale_prefix = ${barcode} AND active = true
+    LIMIT 1
+  `
+
+  // 2. Fallback : le code scanné commence par le préfixe stocké (longueur flexible)
+  if (!product) {
+    ;[product] = await db`
+      SELECT * FROM products
+      WHERE barcode_scale_prefix IS NOT NULL
+        AND ${barcode} LIKE barcode_scale_prefix || '%'
+        AND active = true
+      LIMIT 1
+    `
+  }
+
+  if (!product) throw Errors.notFound(`Code-barres "${barcode}" introuvable. Vérifiez que le produit a bien son code balance renseigné.`)
+
+  return c.json({ product })
+})
+
 // ── GET /products/:id ─────────────────────────────────────────────────────
 productsRoutes.get('/:id', async (c) => {
   const db = c.get('db')
@@ -79,8 +109,11 @@ productsRoutes.post('/', requireRole('admin', 'manager'), zValidator('json', Cre
 // ── PUT /products/:id ─────────────────────────────────────────────────────
 productsRoutes.put('/:id', requireRole('admin', 'manager'), zValidator('json', UpdateProductSchema), async (c) => {
   const db = c.get('db')
+  const user = c.get('user')
   const id = c.req.param('id')
   const body = c.req.valid('json')
+
+  if (user.role !== 'admin') delete (body as any).sale_price
 
   const [existing] = await db`SELECT id FROM products WHERE id = ${id}`
   if (!existing) throw Errors.notFound('Produit')

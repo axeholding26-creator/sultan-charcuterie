@@ -94,6 +94,7 @@ export const products = {
   list: (params?: Record<string, unknown>) => apiFetch<{ data: unknown[]; meta: PaginatedMeta }>(`/products${qs(params)}`),
   categories: () => apiFetch<string[]>('/products/categories'),
   get: (id: string) => apiFetch(`/products/${id}`),
+  scan: (barcode: string) => apiFetch<{ product: unknown }>(`/products/scan/${barcode}`),
   create: (data: unknown) => apiFetch('/products', { method: 'POST', body: JSON.stringify(data) }),
   update: (id: string, data: unknown) => apiFetch(`/products/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   delete: (id: string) => apiFetch(`/products/${id}`, { method: 'DELETE' }),
@@ -117,7 +118,10 @@ export const sales = {
   list: (params?: Record<string, unknown>) => apiFetch<{ data: unknown[]; meta: PaginatedMeta }>(`/sales${qs(params)}`),
   get: (id: string) => apiFetch(`/sales/${id}`),
   create: (data: unknown) => apiFetch('/sales', { method: 'POST', body: JSON.stringify(data) }),
+  update: (id: string, data: unknown) => apiFetch(`/sales/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   delete: (id: string) => apiFetch(`/sales/${id}`, { method: 'DELETE' }),
+  flagSale: (id: string, reason: string | null) => apiFetch(`/sales/${id}/flag`, { method: 'PATCH', body: JSON.stringify({ reason }) }),
+  modifications: (id: string) => apiFetch(`/sales/${id}/modifications`),
   dailySummary: (date?: string) => apiFetch(`/sales/summary/daily${date ? `?date=${date}` : ''}`),
 }
 
@@ -136,6 +140,9 @@ export const stock = {
   movements: (params?: Record<string, unknown>) => apiFetch(`/stock/movements${qs(params)}`),
   overview: () => apiFetch('/stock/overview'),
   adjust: (data: unknown) => apiFetch('/stock/adjustment', { method: 'POST', body: JSON.stringify(data) }),
+  deleteMovement: (id: string) => apiFetch(`/stock/movements/${id}`, { method: 'DELETE' }),
+  dailyCoherence: (date?: string) => apiFetch(`/stock/daily-coherence${date ? `?date=${date}` : ''}`),
+  weeklyProfitability: (params?: Record<string, unknown>) => apiFetch(`/stock/weekly-profitability${qs(params)}`),
 }
 
 // ── Lots ──────────────────────────────────────────────────────────────────
@@ -145,7 +152,9 @@ export const lots = {
   expiring: (days?: number) => apiFetch(`/lots/expiring${days ? `?days=${days}` : ''}`),
   create: (data: unknown) => apiFetch('/lots', { method: 'POST', body: JSON.stringify(data) }),
   update: (id: string, data: unknown) => apiFetch(`/lots/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deleteLot: (id: string) => apiFetch(`/lots/${id}`, { method: 'DELETE' }),
   addCutting: (id: string, data: unknown) => apiFetch(`/lots/${id}/cuttings`, { method: 'POST', body: JSON.stringify(data) }),
+  deleteCutting: (lotId: string, cuttingId: string) => apiFetch(`/lots/${lotId}/cuttings/${cuttingId}`, { method: 'DELETE' }),
 }
 
 // ── Bons de commande ──────────────────────────────────────────────────────
@@ -171,7 +180,11 @@ export const customerOrders = {
 export const reports = {
   dashboard: () => apiFetch('/reports/dashboard'),
   sales: (params?: Record<string, unknown>) => apiFetch(`/reports/sales${qs(params)}`),
+  profitability: (params?: Record<string, unknown>) => apiFetch(`/reports/profitability${qs(params)}`),
   stockValue: () => apiFetch('/reports/stock-value'),
+  lotCosts: (params?: Record<string, unknown>) => apiFetch(`/reports/lot-costs${qs(params)}`),
+  profitabilityTimeline: (params?: Record<string, unknown>) => apiFetch(`/reports/profitability-timeline${qs(params)}`),
+  salesPaymentBreakdown: (params?: Record<string, unknown>) => apiFetch(`/reports/sales-payment-breakdown${qs(params)}`),
   exportCsv: (params?: Record<string, unknown>) =>
     fetch(`${API_BASE}/reports/export/csv${qs(params)}`, {
       headers: { Authorization: `Bearer ${getToken()}` },
@@ -189,12 +202,35 @@ export const settings = {
   deleteUser: (id: string) => apiFetch(`/settings/users/${id}`, { method: 'DELETE' }),
 }
 
+// ── Charges d'exploitation ────────────────────────────────────────────────
+export const operatingExpenses = {
+  list: (params?: Record<string, unknown>) => apiFetch<{ data: unknown[]; meta: PaginatedMeta }>(`/operating-expenses${qs(params)}`),
+  summary: () => apiFetch('/operating-expenses/summary'),
+  get: (id: string) => apiFetch(`/operating-expenses/${id}`),
+  create: (data: unknown) => apiFetch('/operating-expenses', { method: 'POST', body: JSON.stringify(data) }),
+  update: (id: string, data: unknown) => apiFetch(`/operating-expenses/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  delete: (id: string) => apiFetch(`/operating-expenses/${id}`, { method: 'DELETE' }),
+  updateStatus: (id: string, status: string) => apiFetch(`/operating-expenses/${id}/status`, { method: 'PATCH', body: JSON.stringify({ status }) }),
+}
+
 // ── WhatsApp ──────────────────────────────────────────────────────────────
 export const whatsapp = {
   messages: (params?: Record<string, unknown>) => apiFetch(`/whatsapp/messages${qs(params)}`),
-  campaigns: () => apiFetch('/whatsapp/campaigns'),
+  campaigns: () => apiFetch<Campaign[]>('/whatsapp/campaigns'),
+  createCampaign: (data: unknown) => apiFetch<Campaign>('/whatsapp/campaigns', { method: 'POST', body: JSON.stringify(data) }),
+  updateCampaign: (id: string, data: unknown) => apiFetch<Campaign>(`/whatsapp/campaigns/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deleteCampaign: (id: string) => apiFetch<{ success: boolean }>(`/whatsapp/campaigns/${id}`, { method: 'DELETE' }),
   send: (data: unknown) => apiFetch('/whatsapp/send', { method: 'POST', body: JSON.stringify(data) }),
   broadcast: (data: unknown) => apiFetch('/whatsapp/broadcast', { method: 'POST', body: JSON.stringify(data) }),
+}
+
+type Campaign = {
+  id: string
+  name: string
+  message_template: string
+  segment: string
+  created_at: string
+  created_by: string
 }
 
 export interface PaginatedMeta {
@@ -215,21 +251,100 @@ export const shopOrders = {
   customers: { list: (params?: Record<string, unknown>) => apiFetch<{ data: unknown[] }>(`/customers${qs(params)}`) },
 }
 
+// ── Alimentation ──────────────────────────────────────────────────────────
+export const alimentation = {
+  categories: () => apiFetch('/alimentation/categories'),
+  createCategory: (data: unknown) => apiFetch('/alimentation/categories', { method: 'POST', body: JSON.stringify(data) }),
+  updateCategory: (id: string, data: unknown) => apiFetch(`/alimentation/categories/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deleteCategory: (id: string) => apiFetch(`/alimentation/categories/${id}`, { method: 'DELETE' }),
+  products: () => apiFetch('/alimentation/products'),
+  createProduct: (data: unknown) => apiFetch('/alimentation/products', { method: 'POST', body: JSON.stringify(data) }),
+  updateProduct: (id: string, data: unknown) => apiFetch(`/alimentation/products/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deleteProduct: (id: string) => apiFetch(`/alimentation/products/${id}`, { method: 'DELETE' }),
+  checkout: (data: unknown) => apiFetch('/alimentation/checkout', { method: 'POST', body: JSON.stringify(data) }),
+  stats: (params?: Record<string, unknown>) => apiFetch(`/alimentation/stats${qs(params)}`),
+  ventes: (params?: Record<string, unknown>) => apiFetch(`/alimentation/ventes${qs(params)}`),
+  stock: () => apiFetch('/alimentation/stock'),
+  entries: {
+    list:   (params?: Record<string, unknown>) => apiFetch(`/alimentation/entries${qs(params)}`),
+    create: (data: unknown) => apiFetch('/alimentation/entries', { method: 'POST', body: JSON.stringify(data) }),
+    update: (id: string, data: unknown) => apiFetch(`/alimentation/entries/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+    delete: (id: string) => apiFetch(`/alimentation/entries/${id}`, { method: 'DELETE' }),
+    stats:  (params?: Record<string, unknown>) => apiFetch(`/alimentation/entries/stats${qs(params)}`),
+  },
+  productProfitability: (params?: Record<string, unknown>) => apiFetch(`/alimentation/product-profitability${qs(params)}`),
+}
+
+// ── RH ────────────────────────────────────────────────────────────────────
+export const hr = {
+  summary: () => apiFetch('/hr/summary'),
+  employees: (params?: Record<string, unknown>) => apiFetch<{ data: unknown[] }>(`/hr/employees${qs(params)}`),
+  getEmployee: (id: string) => apiFetch(`/hr/employees/${id}`),
+  createEmployee: (data: unknown) => apiFetch('/hr/employees', { method: 'POST', body: JSON.stringify(data) }),
+  updateEmployee: (id: string, data: unknown) => apiFetch(`/hr/employees/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  deleteEmployee: (id: string) => apiFetch(`/hr/employees/${id}`, { method: 'DELETE' }),
+  salaries: (params?: Record<string, unknown>) => apiFetch<{ data: unknown[] }>(`/hr/salary-payments${qs(params)}`),
+  createSalary: (data: unknown) => apiFetch('/hr/salary-payments', { method: 'POST', body: JSON.stringify(data) }),
+  updateSalaryStatus: (id: string, data: unknown) => apiFetch(`/hr/salary-payments/${id}/status`, { method: 'PATCH', body: JSON.stringify(data) }),
+  deleteSalary: (id: string) => apiFetch(`/hr/salary-payments/${id}`, { method: 'DELETE' }),
+  leaves: (params?: Record<string, unknown>) => apiFetch<{ data: unknown[] }>(`/hr/leave-requests${qs(params)}`),
+  createLeave: (data: unknown) => apiFetch('/hr/leave-requests', { method: 'POST', body: JSON.stringify(data) }),
+  updateLeaveStatus: (id: string, data: unknown) => apiFetch(`/hr/leave-requests/${id}/status`, { method: 'PATCH', body: JSON.stringify(data) }),
+  deleteLeave: (id: string) => apiFetch(`/hr/leave-requests/${id}`, { method: 'DELETE' }),
+}
+
+// ── Investissements ───────────────────────────────────────────────────────
+export const investments = {
+  list: (params?: Record<string, unknown>) => apiFetch<{ data: unknown[]; meta: PaginatedMeta }>(`/investments${qs(params)}`),
+  summary: () => apiFetch('/investments/summary'),
+  get: (id: string) => apiFetch(`/investments/${id}`),
+  create: (data: unknown) => apiFetch('/investments', { method: 'POST', body: JSON.stringify(data) }),
+  update: (id: string, data: unknown) => apiFetch(`/investments/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+  delete: (id: string) => apiFetch(`/investments/${id}`, { method: 'DELETE' }),
+  updateStatus: (id: string, data: unknown) => apiFetch(`/investments/${id}/status`, { method: 'PATCH', body: JSON.stringify(data) }),
+}
+
 // ── Shawarma ──────────────────────────────────────────────────────────────
 export const shawarma = {
   menu: () => apiFetch('/shawarma/menu'),
   createMenuItem: (data: unknown) => apiFetch('/shawarma/menu', { method: 'POST', body: JSON.stringify(data) }),
   updateMenuItem: (id: string, data: unknown) => apiFetch(`/shawarma/menu/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   deleteMenuItem: (id: string) => apiFetch(`/shawarma/menu/${id}`, { method: 'DELETE' }),
-  orders: (date?: string) => apiFetch(`/shawarma/orders${date ? `?date=${date}` : ''}`),
+  orders: (params?: { date?: string; from?: string; to?: string }) => {
+    if (params?.from && params?.to) return apiFetch(`/shawarma/orders?from=${encodeURIComponent(params.from)}&to=${encodeURIComponent(params.to)}`);
+    if (params?.date) return apiFetch(`/shawarma/orders?date=${params.date}`);
+    return apiFetch('/shawarma/orders');
+  },
   createOrder: (data: unknown) => apiFetch('/shawarma/orders', { method: 'POST', body: JSON.stringify(data) }),
   updateOrder: (id: string, status: string, payment_method?: string) => apiFetch(`/shawarma/orders/${id}`, { method: 'PUT', body: JSON.stringify({ status, ...(payment_method ? { payment_method } : {}) }) }),
   checkout: (id: string, payment_method?: string) => apiFetch(`/shawarma/orders/${id}/checkout`, { method: 'POST', body: JSON.stringify({ payment_method }) }),
   deleteOrder: (id: string) => apiFetch(`/shawarma/orders/${id}`, { method: 'DELETE' }),
   summary: (date?: string) => apiFetch(`/shawarma/summary${date ? `?date=${date}` : ''}`),
+  entries: {
+    list: (params?: { from?: string; to?: string; status?: string; page?: number; limit?: number }) => {
+      const q = new URLSearchParams()
+      if (params?.from)   q.set('from',   params.from)
+      if (params?.to)     q.set('to',     params.to)
+      if (params?.status) q.set('status', params.status)
+      if (params?.page)   q.set('page',   String(params.page))
+      if (params?.limit)  q.set('limit',  String(params.limit))
+      return apiFetch(`/shawarma/entries?${q}`)
+    },
+    create: (data: unknown) => apiFetch('/shawarma/entries', { method: 'POST', body: JSON.stringify(data) }),
+    update: (id: string, data: unknown) => apiFetch(`/shawarma/entries/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
+    delete: (id: string) => apiFetch(`/shawarma/entries/${id}`, { method: 'DELETE' }),
+    stats: (params?: { period?: string; from?: string; to?: string }) => {
+      const q = new URLSearchParams()
+      if (params?.period) q.set('period', params.period)
+      if (params?.from)   q.set('from',   params.from)
+      if (params?.to)     q.set('to',     params.to)
+      return apiFetch(`/shawarma/entries/stats?${q}`)
+    },
+  },
 }
 
 export const api = {
+  alimentation,
   auth,
   products,
   customers,
@@ -244,4 +359,7 @@ export const api = {
   whatsapp,
   shawarma,
   shopOrders,
+  operatingExpenses,
+  investments,
+  hr,
 }

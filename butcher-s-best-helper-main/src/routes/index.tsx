@@ -158,10 +158,10 @@ function DashboardPage() {
 
       {/* ── KPI Cards ──────────────────────────────────────────────────── */}
       <div className="grid gap-4 grid-cols-2 sm:grid-cols-3 xl:grid-cols-6">
-        {kpis.map((k) => {
+        {kpis.map((k, i) => {
           const Icon = k.icon;
           return (
-            <Card key={k.label} className={`p-5 ${k.bg}`}>
+            <Card key={k.label} className={`p-5 ${k.bg}`} style={{ animation: `sultan-scale-in 0.5s ease-out ${i * 80}ms both` }}>
               <div className="flex items-center justify-between mb-3">
                 <span className="text-[10px] uppercase tracking-wider font-bold text-muted-foreground leading-tight">{k.label}</span>
                 <Icon className={`h-4 w-4 shrink-0 ${k.tone}`} />

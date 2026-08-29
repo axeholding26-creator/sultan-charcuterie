@@ -154,10 +154,13 @@ shopOrdersRoutes.post('/:id/checkout', zValidator('json', z.object({
     subtotal: number
   }>
 
+  // Si la commande vient du module shawarma (note commence par '🥙 Shawarma'), on la tag 'shawarma'
+  const saleSource = (order.note as string | null)?.startsWith('🥙 Shawarma') ? 'shawarma' : 'pos'
+
   const sale = await db.begin(async (tx) => {
     const [sale] = await tx`
-      INSERT INTO sales (cashier_id, total, discount, payment_method, points_used, points_earned)
-      VALUES (${user.id}, ${Number(order.total)}, 0, ${pm}, 0, 0)
+      INSERT INTO sales (cashier_id, total, discount, payment_method, points_used, points_earned, source)
+      VALUES (${user.id}, ${Number(order.total)}, 0, ${pm}, 0, 0, ${saleSource})
       RETURNING *
     `
 

@@ -167,19 +167,32 @@ CREATE TABLE IF NOT EXISTS public.suppliers (
 );
 
 CREATE TABLE IF NOT EXISTS public.meat_lots (
-  id                uuid        PRIMARY KEY DEFAULT gen_random_uuid(),
-  lot_code          text        NOT NULL UNIQUE,
-  animal_type       text        NOT NULL,
-  slaughter_date    date        NOT NULL,
-  slaughterhouse    text        NOT NULL,
-  halal_cert_number text,
-  carcass_weight    numeric(10,3) NOT NULL DEFAULT 0,
-  origin            text,
-  status            text        NOT NULL DEFAULT 'active',
-  expiry_date       date,
-  supplier_id       uuid        REFERENCES public.suppliers(id),
-  created_at        timestamptz NOT NULL DEFAULT now()
+  id                    uuid          PRIMARY KEY DEFAULT gen_random_uuid(),
+  lot_code              text          NOT NULL UNIQUE,
+  -- Catégories gérées : beef (Bœuf), beef+cut_type='filet' (Filet de bœuf),
+  --                     mutton (Mouton), poultry+cut_type='poulet_entier' (Volaille)
+  animal_type           text          NOT NULL,
+  cut_type              text,
+  slaughter_date        date          NOT NULL,
+  slaughterhouse        text          NOT NULL,
+  halal_cert_number     text,
+  carcass_weight        numeric(10,3) NOT NULL DEFAULT 0,
+  purchase_price_per_kg numeric(10,2) NOT NULL DEFAULT 0,
+  -- Détail par taille pour la volaille : {mode:"pieces", breakdown:[{size,label,qty,avg_weight,price_per_piece}]}
+  piece_details         jsonb,
+  avg_piece_weight      numeric(10,3),
+  origin                text,
+  status                text          NOT NULL DEFAULT 'active',
+  expiry_date           date,
+  supplier_id           uuid          REFERENCES public.suppliers(id),
+  created_at            timestamptz   NOT NULL DEFAULT now()
 );
+
+-- Migrations : colonnes ajoutées progressivement (idempotentes)
+ALTER TABLE public.meat_lots ADD COLUMN IF NOT EXISTS purchase_price_per_kg numeric(10,2) NOT NULL DEFAULT 0;
+ALTER TABLE public.meat_lots ADD COLUMN IF NOT EXISTS cut_type              text;
+ALTER TABLE public.meat_lots ADD COLUMN IF NOT EXISTS piece_details         jsonb;
+ALTER TABLE public.meat_lots ADD COLUMN IF NOT EXISTS avg_piece_weight      numeric(10,3);
 
 CREATE TABLE IF NOT EXISTS public.cutting_operations (
   id                uuid          PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -218,6 +231,16 @@ CREATE TABLE IF NOT EXISTS public.sale_items (
   lot_id       uuid          REFERENCES public.meat_lots(id),
   created_at   timestamptz   NOT NULL DEFAULT now()
 );
+
+-- Détail des paiements par vente (prise en charge paiement mixte)
+CREATE TABLE IF NOT EXISTS public.sale_payments (
+  id             uuid          PRIMARY KEY DEFAULT gen_random_uuid(),
+  sale_id        uuid          NOT NULL REFERENCES public.sales(id) ON DELETE CASCADE,
+  payment_method text          NOT NULL,
+  amount         numeric(10,2) NOT NULL DEFAULT 0,
+  created_at     timestamptz   NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_sale_payments_sale_id ON public.sale_payments(sale_id);
 
 CREATE TABLE IF NOT EXISTS public.stock_movements (
   id            uuid          PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -505,11 +528,120 @@ CREATE TABLE IF NOT EXISTS public.shop_order_items (
   subtotal     numeric(10,2) NOT NULL
 );
 
+-- ── Charges d'exploitation ───────────────────────────────────────────────────
+
+CREATE TABLE IF NOT EXISTS public.operating_expenses (
+  id            uuid          PRIMARY KEY DEFAULT gen_random_uuid(),
+  category      text          NOT NULL
+                  CHECK (category IN ('internet', 'paper', 'resources', 'equipment', 'other')),
+  description   text          NOT NULL,
+  amount        numeric(12,2) NOT NULL CHECK (amount > 0),
+  currency      text          NOT NULL DEFAULT 'XAF',
+  frequency     text          NOT NULL DEFAULT 'once'
+                  CHECK (frequency IN ('daily', 'weekly', 'monthly', 'yearly', 'once')),
+  date_recorded date          NOT NULL DEFAULT CURRENT_DATE,
+  due_date      date,
+  status        text          NOT NULL DEFAULT 'pending'
+                  CHECK (status IN ('pending', 'paid', 'overdue')),
+  provider      text,
+  reference     text,
+  notes         text,
+  created_by    uuid          REFERENCES public.users(id),
+  updated_by    uuid          REFERENCES public.users(id),
+  created_at    timestamptz   NOT NULL DEFAULT now(),
+  updated_at    timestamptz   NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_operating_expenses_status
+  ON public.operating_expenses(status);
+CREATE INDEX IF NOT EXISTS idx_operating_expenses_category
+  ON public.operating_expenses(category);
+CREATE INDEX IF NOT EXISTS idx_operating_expenses_date
+  ON public.operating_expenses(date_recorded DESC);
+
+-- ── MIGRATION : Barcode Scale (EAN-13 complet, 13 chiffres) ─────────────────
+-- La colonne stocke le code-barres EAN-13 COMPLET (13 chiffres) tel que scanné.
+-- La caisse identifie le produit en comparant les 7 premiers chiffres (fallback 6).
+ALTER TABLE public.products
+  ADD COLUMN IF NOT EXISTS code text;
+
+ALTER TABLE public.products
+  ADD COLUMN IF NOT EXISTS barcode_scale_prefix VARCHAR(13);
+
+-- Élargir la colonne si elle existe déjà avec une taille inférieure à 13
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'products'
+      AND column_name = 'barcode_scale_prefix'
+      AND character_maximum_length < 13
+  ) THEN
+    ALTER TABLE public.products ALTER COLUMN barcode_scale_prefix TYPE VARCHAR(13);
+  END IF;
+END $$;
+
+CREATE INDEX IF NOT EXISTS idx_products_barcode_scale_prefix
+  ON public.products(barcode_scale_prefix);
+
+-- ── MIGRATION : Colonne source dans sales (séparation boucherie / shawarma) ──
+-- Permet de distinguer les ventes de la boucherie (pos) et du stand shawarma.
+ALTER TABLE public.sales ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'pos';
+
+-- MIGRATION RÉTROACTIVE : Tagguer les ventes shawarma déjà enregistrées.
+-- Critère : toutes les lignes de sale_items ont product_id IS NULL
+-- (les articles shawarma ne sont pas liés au catalogue produits).
+-- Les ventes boucherie ont toujours au moins un product_id non-null.
+UPDATE public.sales s
+SET source = 'shawarma'
+WHERE s.source = 'pos'
+  AND EXISTS (
+    SELECT 1 FROM public.sale_items si WHERE si.sale_id = s.id
+  )
+  AND NOT EXISTS (
+    SELECT 1 FROM public.sale_items si
+    WHERE si.sale_id = s.id AND si.product_id IS NOT NULL
+  );
+
+-- ── MODULE ALIMENTATION ──────────────────────────────────────────────────────
+
+CREATE TABLE IF NOT EXISTS public.alimentation_categories (
+  id         UUID        PRIMARY KEY DEFAULT gen_random_uuid(),
+  name       TEXT        NOT NULL,
+  sort_order INT         NOT NULL DEFAULT 0,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS public.alimentation_products (
+  id          UUID           PRIMARY KEY DEFAULT gen_random_uuid(),
+  category_id UUID           REFERENCES public.alimentation_categories(id) ON DELETE SET NULL,
+  name        TEXT           NOT NULL,
+  price       NUMERIC(12,2)  NOT NULL DEFAULT 0,
+  available   BOOLEAN        NOT NULL DEFAULT TRUE,
+  created_at  TIMESTAMPTZ    NOT NULL DEFAULT NOW(),
+  updated_at  TIMESTAMPTZ    NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_alimentation_products_category ON public.alimentation_products(category_id);
+
+-- Catégories par défaut (safe à ré-exécuter)
+INSERT INTO public.alimentation_categories (name, sort_order) VALUES
+  ('Pain & Viennoiseries', 1),
+  ('Boissons',             2),
+  ('Snacks',               3),
+  ('Produits laitiers',    4),
+  ('Épicerie',             5)
+ON CONFLICT DO NOTHING;
+
 -- ── VÉRIFICATION FINALE ───────────────────────────────────────────────────────
 SELECT u.email, ur.role, u.full_name
 FROM public.users u
 LEFT JOIN public.user_roles ur ON ur.user_id = u.id
 ORDER BY u.created_at;
+
+-- Vérifier le peuplement barcode_scale_prefix
+SELECT COUNT(*) as "Produits avec code PLU" FROM public.products 
+WHERE barcode_scale_prefix IS NOT NULL AND active = true;
 
 -- ═══════════════════════════════════════════════════════════════════════════════
 -- ✅ Base prête — Sultan Charcuterie
@@ -519,4 +651,10 @@ ORDER BY u.created_at;
 --   gerant@delba.local     → Gérant/Boucher  (sans paramètres)
 --   caissiere@delba.local  → Caissière       (vente uniquement)
 --   shawarma@sultan.local  → Stand Shawarma  (module shawarma uniquement)
+--
+-- Barcode Scanning (balance EAN-13) :
+--   Fiche produit : scanner l'étiquette → les 13 chiffres complets sont stockés.
+--   Caisse / Prise de commande : le scan compare les 7 premiers chiffres (fallback 6).
+--   Ex : code scanné "2200101234567" → stocké "2200101234567"
+--        → identifié car barcode[0:7] = "2200101" correspond au produit.
 -- ═══════════════════════════════════════════════════════════════════════════════

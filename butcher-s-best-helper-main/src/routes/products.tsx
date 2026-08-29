@@ -27,6 +27,7 @@ type Product = {
   low_stock_threshold: number;
   origin: string | null;
   active: boolean;
+   barcode_scale_prefix: string | null;
 };
 
 const CATEGORIES = [
@@ -73,7 +74,7 @@ function ProductsPage() {
           </DialogTrigger>
           <DialogContent className="max-w-lg">
             <DialogHeader><DialogTitle>{editing ? "Modifier le produit" : "Nouveau produit"}</DialogTitle></DialogHeader>
-            <ProductForm initial={editing} onDone={() => { setOpen(false); setEditing(null); load(); }} />
+            <ProductForm key={editing?.id ?? "new"} initial={editing} isAdmin={user?.role === "admin"} onDone={() => { setOpen(false); setEditing(null); load(); }} />
           </DialogContent>
         </Dialog>
       }
@@ -127,7 +128,7 @@ function ProductsPage() {
   );
 }
 
-function ProductForm({ initial, onDone }: { initial: Product | null; onDone: () => void }) {
+function ProductForm({ initial, isAdmin, onDone }: { initial: Product | null; isAdmin: boolean; onDone: () => void }) {
   const [form, setForm] = useState({
     name: initial?.name ?? "",
     category: initial?.category ?? CATEGORIES[0],
@@ -138,17 +139,17 @@ function ProductForm({ initial, onDone }: { initial: Product | null; onDone: () 
     stock_quantity: Number(initial?.stock_quantity ?? 0),
     low_stock_threshold: Number(initial?.low_stock_threshold ?? 5),
     origin: initial?.origin ?? "",
+    barcode_scale_prefix: initial?.barcode_scale_prefix ?? "",
   });
   const [saving, setSaving] = useState(false);
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSaving(true);
-    // Exclude stock_quantity from updates (managed via stock movements)
     const { stock_quantity: _sq, ...updateFields } = form;
     const payload = initial
-      ? { ...updateFields, sku: form.sku || null, origin: form.origin || null }
-      : { ...form, sku: form.sku || null, origin: form.origin || null };
+      ? { ...updateFields, sku: form.sku || null, origin: form.origin || null, barcode_scale_prefix: form.barcode_scale_prefix || null }
+      : { ...form, sku: form.sku || null, origin: form.origin || null, barcode_scale_prefix: form.barcode_scale_prefix || null };
     try {
       if (initial) await api.products.update(initial.id, payload);
       else await api.products.create(payload);
@@ -181,7 +182,11 @@ function ProductForm({ initial, onDone }: { initial: Product | null; onDone: () 
       </div>
       <div className="grid grid-cols-2 gap-3">
         <div className="space-y-1.5"><Label>Prix d'achat (FCFA)</Label><Input type="number" step="1" value={form.purchase_price} onChange={(e) => setForm({ ...form, purchase_price: Number(e.target.value) })} /></div>
-        <div className="space-y-1.5"><Label>Prix de vente (FCFA)</Label><Input type="number" step="1" value={form.sale_price} onChange={(e) => setForm({ ...form, sale_price: Number(e.target.value) })} /></div>
+        <div className="space-y-1.5">
+          <Label>Prix de vente (FCFA)</Label>
+          <Input type="number" step="1" value={form.sale_price} onChange={(e) => setForm({ ...form, sale_price: Number(e.target.value) })} disabled={!isAdmin} />
+          {!isAdmin && <p className="text-xs text-muted-foreground">Modification réservée à l'administrateur.</p>}
+        </div>
       </div>
       <div className="grid grid-cols-2 gap-3">
         <div className="space-y-1.5"><Label>Stock initial</Label><Input type="number" step="0.001" value={form.stock_quantity} onChange={(e) => setForm({ ...form, stock_quantity: Number(e.target.value) })} disabled={!!initial} /></div>
@@ -195,6 +200,23 @@ function ProductForm({ initial, onDone }: { initial: Product | null; onDone: () 
             <SelectContent>{ORIGINS.map((o) => <SelectItem key={o} value={o}>{o}</SelectItem>)}</SelectContent>
           </Select>
         </div>
+      </div>
+      <div className="space-y-1.5">
+        <Label>Code balance</Label>
+        <Input
+          value={form.barcode_scale_prefix ?? ""}
+          onChange={(e) => {
+            const digits = e.target.value.replace(/\D/g, "");
+            setForm({ ...form, barcode_scale_prefix: digits.slice(0, 13) });
+          }}
+          placeholder="2200101234567"
+          maxLength={13}
+          inputMode="numeric"
+          autoComplete="off"
+        />
+        <p className="text-xs text-muted-foreground">
+          Scanner une étiquette balance — les 7 premiers chiffres sont extraits automatiquement. Tous les labels de ce produit seront reconnus, quelle que soit la quantité pesée.
+        </p>
       </div>
       <Button type="submit" disabled={saving} className="w-full">{saving ? "…" : initial ? "Mettre à jour" : "Créer"}</Button>
     </form>

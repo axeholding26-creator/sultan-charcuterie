@@ -4,6 +4,12 @@ import { z } from 'zod'
 import type { AppContext } from '../types/index.js'
 import { Errors } from '../lib/errors.js'
 import { requireAuth } from '../middleware/auth.js'
+import {
+  CreateShawarmaEntrySchema,
+  UpdateShawarmaEntrySchema,
+  ShawarmaEntriesQuerySchema,
+  ShawarmaEntryStatsQuerySchema,
+} from '../schemas/index.js'
 
 const CreateMenuItemSchema = z.object({
   name: z.string().min(1),
@@ -76,9 +82,11 @@ shawarmaRoutes.delete('/menu/:id', async (c) => {
 // ── GET /shawarma/orders ──────────────────────────────────────────────────
 shawarmaRoutes.get('/orders', async (c) => {
   const db = c.get('db')
-  const date = c.req.query('date') ?? new Date().toISOString().slice(0, 10)
-  const from = `${date}T00:00:00`
-  const to = `${date}T23:59:59`
+  const fromQ = c.req.query('from')
+  const toQ   = c.req.query('to')
+  const date  = c.req.query('date') ?? new Date().toISOString().slice(0, 10)
+  const from  = fromQ ?? `${date}T00:00:00`
+  const to    = toQ   ?? `${date}T23:59:59`
 
   const orders = await db`
     SELECT o.*,
@@ -180,10 +188,10 @@ shawarmaRoutes.post('/orders/:id/checkout', zValidator('json', z.object({
   const productMap = new Map((menuLinks as any[]).map((m) => [m.id, m.product_id]))
 
   const sale = await db.begin(async (tx) => {
-    // Créer la vente dans la table principale
+    // Créer la vente dans la table principale (source = 'shawarma' pour la séparation en traçabilité)
     const [sale] = await tx`
-      INSERT INTO sales (cashier_id, total, discount, payment_method, points_used, points_earned)
-      VALUES (${user.id}, ${Number(order.total)}, 0, ${pm}, 0, 0)
+      INSERT INTO sales (cashier_id, total, discount, payment_method, points_used, points_earned, source)
+      VALUES (${user.id}, ${Number(order.total)}, 0, ${pm}, 0, 0, 'shawarma')
       RETURNING *
     `
 
@@ -223,6 +231,185 @@ shawarmaRoutes.delete('/orders/:id', async (c) => {
   const db = c.get('db')
   const [order] = await db`DELETE FROM shawarma_orders WHERE id = ${c.req.param('id')} RETURNING id`
   if (!order) throw Errors.notFound('Commande')
+  return c.json({ success: true })
+})
+
+// ── GET /shawarma/entries/stats ───────────────────────────────────────────
+shawarmaRoutes.get('/entries/stats', zValidator('query', ShawarmaEntryStatsQuerySchema), async (c) => {
+  const db = c.get('db')
+  const { period, from: fromQ, to: toQ } = c.req.valid('query')
+  const now   = new Date()
+  const today = now.toISOString().slice(0, 10)
+
+  let fromDate: string
+  const toDate = toQ ?? today
+  if (fromQ) {
+    fromDate = fromQ
+  } else {
+    switch (period) {
+      case 'today': fromDate = today; break
+      case 'week':  fromDate = new Date(now.getTime() - 7 * 86400000).toISOString().slice(0, 10); break
+      case 'year':  fromDate = `${now.getFullYear()}-01-01`; break
+      default:      fromDate = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`
+    }
+  }
+
+  const [totals, salesRow] = await Promise.all([
+    db`
+      SELECT COUNT(*)::int AS cnt, COALESCE(SUM(total_cost), 0) AS total_cost
+      FROM shawarma_entries
+      WHERE entry_date >= ${fromDate}::date AND entry_date <= ${toDate}::date
+    `,
+    db`
+      SELECT COALESCE(SUM(total), 0) AS total
+      FROM sales
+      WHERE source = 'shawarma'
+        AND created_at::date >= ${fromDate}::date AND created_at::date <= ${toDate}::date
+        AND flagged = false
+    `,
+  ])
+
+  const totalCost   = Number((totals[0] as any)?.total_cost ?? 0)
+  const totalCA     = Number((salesRow[0] as any)?.total ?? 0)
+  const grossProfit = totalCA - totalCost
+  const margin      = totalCA > 0 ? (grossProfit / totalCA) * 100 : 0
+
+  return c.json({
+    range:        { from: fromDate, to: toDate },
+    cnt:          Number((totals[0] as any)?.cnt ?? 0),
+    total_cost:   totalCost,
+    total_ca:     totalCA,
+    gross_profit: grossProfit,
+    margin:       Math.round(margin * 10) / 10,
+  })
+})
+
+// ── GET /shawarma/entries ─────────────────────────────────────────────────
+shawarmaRoutes.get('/entries', zValidator('query', ShawarmaEntriesQuerySchema), async (c) => {
+  const db = c.get('db')
+  const { page, limit, from, to, status } = c.req.valid('query')
+  const offset = (page - 1) * limit
+  const now    = new Date()
+  const today  = now.toISOString().slice(0, 10)
+  const fromDate = from ?? `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`
+  const toDate   = to ?? today
+
+  const rows = await db`
+    SELECT e.*,
+      s.name AS supplier_name,
+      COALESCE(
+        json_agg(
+          json_build_object(
+            'id', ei.id,
+            'product_name', ei.product_name,
+            'quantity', ei.quantity,
+            'unit', ei.unit,
+            'purchase_price_per_unit', ei.purchase_price_per_unit,
+            'line_total', ei.line_total,
+            'expiry_date', ei.expiry_date
+          ) ORDER BY ei.created_at
+        ) FILTER (WHERE ei.id IS NOT NULL), '[]'
+      ) AS items
+    FROM shawarma_entries e
+    LEFT JOIN suppliers s ON s.id = e.supplier_id
+    LEFT JOIN shawarma_entry_items ei ON ei.entry_id = e.id
+    WHERE e.entry_date >= ${fromDate}::date AND e.entry_date <= ${toDate}::date
+      ${status ? db`AND e.status = ${status}` : db``}
+    GROUP BY e.id, s.name
+    ORDER BY e.entry_date DESC, e.created_at DESC
+    LIMIT ${limit} OFFSET ${offset}
+  `
+
+  const [countRow] = await db`
+    SELECT COUNT(*)::int AS total
+    FROM shawarma_entries e
+    WHERE e.entry_date >= ${fromDate}::date AND e.entry_date <= ${toDate}::date
+      ${status ? db`AND e.status = ${status}` : db``}
+  `
+
+  return c.json({ data: rows, total: Number((countRow as any)?.total ?? 0), page, limit })
+})
+
+// ── POST /shawarma/entries ────────────────────────────────────────────────
+shawarmaRoutes.post('/entries', zValidator('json', CreateShawarmaEntrySchema), async (c) => {
+  const db   = c.get('db')
+  const user = c.get('user')
+  const body = c.req.valid('json')
+
+  const totalCost = body.items.reduce((s, i) => s + i.quantity * i.purchase_price_per_unit, 0)
+
+  const entry = await db.begin(async (tx) => {
+    const [e] = await tx`
+      INSERT INTO shawarma_entries (entry_code, entry_date, supplier_id, notes, total_cost, created_by)
+      VALUES (${body.entry_code}, ${body.entry_date}, ${body.supplier_id ?? null}, ${body.notes ?? null}, ${totalCost}, ${user.id})
+      RETURNING *
+    `
+    const items = body.items.map((item) => ({
+      entry_id: e.id,
+      product_name: item.product_name,
+      quantity: item.quantity,
+      unit: item.unit,
+      purchase_price_per_unit: item.purchase_price_per_unit,
+      line_total: item.quantity * item.purchase_price_per_unit,
+      expiry_date: item.expiry_date ?? null,
+    }))
+    const insertedItems = await tx`INSERT INTO shawarma_entry_items ${tx(items)} RETURNING *`
+    return { ...e, items: insertedItems }
+  })
+
+  return c.json(entry, 201)
+})
+
+// ── PUT /shawarma/entries/:id ─────────────────────────────────────────────
+shawarmaRoutes.put('/entries/:id', zValidator('json', UpdateShawarmaEntrySchema), async (c) => {
+  const db   = c.get('db')
+  const id   = c.req.param('id')
+  const body = c.req.valid('json')
+
+  const [existing] = await db`SELECT id FROM shawarma_entries WHERE id = ${id}`
+  if (!existing) throw Errors.notFound('Entrée')
+
+  const entry = await db.begin(async (tx) => {
+    const updates: Record<string, unknown> = { updated_at: new Date().toISOString() }
+    if (body.entry_code  !== undefined) updates.entry_code  = body.entry_code
+    if (body.entry_date  !== undefined) updates.entry_date  = body.entry_date
+    if (body.supplier_id !== undefined) updates.supplier_id = body.supplier_id
+    if (body.status      !== undefined) updates.status      = body.status
+    if (body.notes       !== undefined) updates.notes       = body.notes
+    if (body.items !== undefined) {
+      updates.total_cost = body.items.reduce((s, i) => s + i.quantity * i.purchase_price_per_unit, 0)
+    }
+
+    const [e] = await tx`UPDATE shawarma_entries SET ${tx(updates)} WHERE id = ${id} RETURNING *`
+
+    let finalItems: unknown[]
+    if (body.items !== undefined) {
+      await tx`DELETE FROM shawarma_entry_items WHERE entry_id = ${id}`
+      const items = body.items.map((item) => ({
+        entry_id: id,
+        product_name: item.product_name,
+        quantity: item.quantity,
+        unit: item.unit,
+        purchase_price_per_unit: item.purchase_price_per_unit,
+        line_total: item.quantity * item.purchase_price_per_unit,
+        expiry_date: item.expiry_date ?? null,
+      }))
+      finalItems = await tx`INSERT INTO shawarma_entry_items ${tx(items)} RETURNING *`
+    } else {
+      finalItems = await tx`SELECT * FROM shawarma_entry_items WHERE entry_id = ${id} ORDER BY created_at`
+    }
+
+    return { ...e, items: finalItems }
+  })
+
+  return c.json(entry)
+})
+
+// ── DELETE /shawarma/entries/:id ──────────────────────────────────────────
+shawarmaRoutes.delete('/entries/:id', async (c) => {
+  const db = c.get('db')
+  const [e] = await db`DELETE FROM shawarma_entries WHERE id = ${c.req.param('id')} RETURNING id`
+  if (!e) throw Errors.notFound('Entrée')
   return c.json({ success: true })
 })
 

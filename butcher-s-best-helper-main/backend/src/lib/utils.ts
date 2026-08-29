@@ -60,7 +60,7 @@ export function buildCsv(headers: string[], rows: string[][]): string {
 }
 
 // Calcule la plage de dates selon une période
-export function periodRange(period: 'today' | 'week' | 'month' | 'custom', from?: string, to?: string) {
+export function periodRange(period: 'today' | 'week' | 'month' | 'year' | 'custom', from?: string, to?: string) {
   const now = new Date()
   switch (period) {
     case 'today':
@@ -73,6 +73,11 @@ export function periodRange(period: 'today' | 'week' | 'month' | 'custom', from?
     case 'month': {
       const d = new Date(now)
       d.setDate(d.getDate() - 30)
+      return { from: d.toISOString(), to: now.toISOString() }
+    }
+    case 'year': {
+      const d = new Date(now)
+      d.setFullYear(d.getFullYear() - 1)
       return { from: d.toISOString(), to: now.toISOString() }
     }
     case 'custom':
