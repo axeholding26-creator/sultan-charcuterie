@@ -430,7 +430,7 @@ function AlimentationPage() {
       actions={
         cartCount > 0 ? (
           <button
-            onClick={() => setCartOpen(true)}
+            onClick={() => { setCartOpen(true); void loadData(); }}
             className="flex items-center gap-2 rounded-lg bg-green-600 hover:bg-green-700 text-white px-4 py-2 text-sm font-semibold transition-colors shadow-sm"
           >
             <ShoppingCart className="h-4 w-4" />
@@ -689,6 +689,12 @@ function AlimentationPage() {
             {cart.map(item => {
               const isWeight = !Number.isInteger(item.quantity) || item.quantity < 1;
               const weightGrams = Math.round(item.quantity * 1000);
+              // Décompte du stock (produits suivis) : disponible → restant après cette vente
+              const prod = products.find(p => p.id === item.product_id);
+              const tracked = !!prod?.track_stock;
+              const available = Number(prod?.stock_quantity ?? 0);
+              const remaining = tracked && prod ? remainingStock(prod) : 0;
+              const fmtStock = (n: number) => n.toLocaleString("fr-FR", { maximumFractionDigits: 3 });
               return (
                 <div key={item._key} className="flex items-center gap-2">
                   <div className="flex-1 min-w-0">
@@ -696,6 +702,13 @@ function AlimentationPage() {
                     <div className="text-xs text-muted-foreground">
                       {formatXAF(item.unit_price)} / {isWeight ? "kg" : "u"}
                     </div>
+                    {tracked && (
+                      <div className={cn("text-[11px] tabular-nums font-medium",
+                        remaining < 0 ? "text-red-600" : remaining === 0 ? "text-amber-600" : "text-emerald-600")}>
+                        Stock {fmtStock(available)} → reste {fmtStock(Math.max(0, remaining))} {prod?.base_unit ?? ""}
+                        {remaining < 0 && " · insuffisant"}
+                      </div>
+                    )}
                   </div>
                   {isWeight ? (
                     <span className="text-sm font-semibold text-muted-foreground tabular-nums">
@@ -707,7 +720,7 @@ function AlimentationPage() {
                         <Minus className="h-3 w-3" />
                       </button>
                       <span className="w-6 text-center text-sm font-bold tabular-nums">{item.quantity}</span>
-                      <button onClick={() => updateQty(item._key, 1)} className="w-7 h-7 rounded-full border border-border flex items-center justify-center hover:bg-muted transition-colors">
+                      <button onClick={() => updateQty(item._key, 1)} disabled={tracked && remaining < 1} className="w-7 h-7 rounded-full border border-border flex items-center justify-center hover:bg-muted transition-colors disabled:opacity-30 disabled:cursor-not-allowed">
                         <Plus className="h-3 w-3" />
                       </button>
                     </div>
