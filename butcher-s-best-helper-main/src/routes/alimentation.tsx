@@ -689,11 +689,12 @@ function AlimentationPage() {
             {cart.map(item => {
               const isWeight = !Number.isInteger(item.quantity) || item.quantity < 1;
               const weightGrams = Math.round(item.quantity * 1000);
-              // Décompte du stock (produits suivis) : disponible → restant après cette vente
+              // Décompte du stock : disponible → restant après cette vente.
+              // Produits non suivis : affiché à titre indicatif (gris), sans blocage.
               const prod = products.find(p => p.id === item.product_id);
               const tracked = !!prod?.track_stock;
               const available = Number(prod?.stock_quantity ?? 0);
-              const remaining = tracked && prod ? remainingStock(prod) : 0;
+              const remaining = prod ? remainingStock(prod) : 0;
               const fmtStock = (n: number) => n.toLocaleString("fr-FR", { maximumFractionDigits: 3 });
               return (
                 <div key={item._key} className="flex items-center gap-2">
@@ -702,11 +703,12 @@ function AlimentationPage() {
                     <div className="text-xs text-muted-foreground">
                       {formatXAF(item.unit_price)} / {isWeight ? "kg" : "u"}
                     </div>
-                    {tracked && (
+                    {prod && (
                       <div className={cn("text-[11px] tabular-nums font-medium",
-                        remaining < 0 ? "text-red-600" : remaining === 0 ? "text-amber-600" : "text-emerald-600")}>
-                        Stock {fmtStock(available)} → reste {fmtStock(Math.max(0, remaining))} {prod?.base_unit ?? ""}
-                        {remaining < 0 && " · insuffisant"}
+                        !tracked ? "text-muted-foreground"
+                          : remaining < 0 ? "text-red-600" : remaining === 0 ? "text-amber-600" : "text-emerald-600")}>
+                        Stock {fmtStock(available)} → reste {fmtStock(Math.max(0, remaining))} {prod.base_unit ?? ""}
+                        {tracked ? (remaining < 0 ? " · insuffisant" : "") : " · non suivi"}
                       </div>
                     )}
                   </div>
