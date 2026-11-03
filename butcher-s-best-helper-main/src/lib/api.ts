@@ -185,6 +185,7 @@ export const reports = {
   lotCosts: (params?: Record<string, unknown>) => apiFetch(`/reports/lot-costs${qs(params)}`),
   profitabilityTimeline: (params?: Record<string, unknown>) => apiFetch(`/reports/profitability-timeline${qs(params)}`),
   salesPaymentBreakdown: (params?: Record<string, unknown>) => apiFetch(`/reports/sales-payment-breakdown${qs(params)}`),
+  zReport: (params?: Record<string, unknown>) => apiFetch(`/reports/z-report${qs(params)}`),
   exportCsv: (params?: Record<string, unknown>) =>
     fetch(`${API_BASE}/reports/export/csv${qs(params)}`, {
       headers: { Authorization: `Bearer ${getToken()}` },
@@ -245,8 +246,8 @@ export const shopOrders = {
   list: (status?: string) => apiFetch<unknown[]>(`/shop-orders${status ? `?status=${status}` : ''}`),
   create: (data: unknown) => apiFetch('/shop-orders', { method: 'POST', body: JSON.stringify(data) }),
   delete: (id: string) => apiFetch(`/shop-orders/${id}`, { method: 'DELETE' }),
-  checkout: (id: string, payment_method?: string) =>
-    apiFetch(`/shop-orders/${id}/checkout`, { method: 'POST', body: JSON.stringify({ payment_method }) }),
+  checkout: (id: string, payment_method?: string, sale_date?: string) =>
+    apiFetch(`/shop-orders/${id}/checkout`, { method: 'POST', body: JSON.stringify({ payment_method, sale_date }) }),
   // Alias pour compatibilité
   customers: { list: (params?: Record<string, unknown>) => apiFetch<{ data: unknown[] }>(`/customers${qs(params)}`) },
 }
@@ -265,6 +266,8 @@ export const alimentation = {
   stats: (params?: Record<string, unknown>) => apiFetch(`/alimentation/stats${qs(params)}`),
   ventes: (params?: Record<string, unknown>) => apiFetch(`/alimentation/ventes${qs(params)}`),
   stock: () => apiFetch('/alimentation/stock'),
+  stockAdjust: (data: unknown) => apiFetch('/alimentation/stock/adjust', { method: 'POST', body: JSON.stringify(data) }),
+  stockMovements: (params?: Record<string, unknown>) => apiFetch(`/alimentation/stock/movements${qs(params)}`),
   entries: {
     list:   (params?: Record<string, unknown>) => apiFetch(`/alimentation/entries${qs(params)}`),
     create: (data: unknown) => apiFetch('/alimentation/entries', { method: 'POST', body: JSON.stringify(data) }),
@@ -317,7 +320,7 @@ export const shawarma = {
   },
   createOrder: (data: unknown) => apiFetch('/shawarma/orders', { method: 'POST', body: JSON.stringify(data) }),
   updateOrder: (id: string, status: string, payment_method?: string) => apiFetch(`/shawarma/orders/${id}`, { method: 'PUT', body: JSON.stringify({ status, ...(payment_method ? { payment_method } : {}) }) }),
-  checkout: (id: string, payment_method?: string) => apiFetch(`/shawarma/orders/${id}/checkout`, { method: 'POST', body: JSON.stringify({ payment_method }) }),
+  checkout: (id: string, payment_method?: string, sale_date?: string) => apiFetch(`/shawarma/orders/${id}/checkout`, { method: 'POST', body: JSON.stringify({ payment_method, sale_date }) }),
   deleteOrder: (id: string) => apiFetch(`/shawarma/orders/${id}`, { method: 'DELETE' }),
   summary: (date?: string) => apiFetch(`/shawarma/summary${date ? `?date=${date}` : ''}`),
   entries: {

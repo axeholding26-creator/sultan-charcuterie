@@ -159,6 +159,11 @@ async function runMigrations() {
   `.catch((e: Error) => console.warn('[Migration] alimentation_products.purchase_price:', e.message))
 
   await sql`
+    ALTER TABLE alimentation_products
+    ADD COLUMN IF NOT EXISTS sold_by_weight BOOLEAN NOT NULL DEFAULT false
+  `.catch((e: Error) => console.warn('[Migration] alimentation_products.sold_by_weight:', e.message))
+
+  await sql`
     CREATE TABLE IF NOT EXISTS shawarma_entries (
       id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
       entry_code TEXT NOT NULL UNIQUE,
@@ -218,6 +223,51 @@ async function runMigrations() {
   await sql`
     CREATE INDEX IF NOT EXISTS idx_sale_modifications_sale_id ON sale_modifications(sale_id)
   `.catch((e: Error) => console.warn('[Migration] idx_sale_modifications_sale_id:', e.message))
+
+  // ── Lien commande → vente (modif. du mode de paiement après encaissement) ──
+  for (const table of ['shawarma_orders', 'shop_orders']) {
+    await sql`ALTER TABLE ${sql(table)} ADD COLUMN IF NOT EXISTS sale_id UUID REFERENCES sales(id) ON DELETE SET NULL`
+      .catch((e: Error) => console.warn(`[Migration] ${table}.sale_id:`, e.message))
+    await sql`CREATE INDEX IF NOT EXISTS ${sql(`idx_${table}_sale_id`)} ON ${sql(table)}(sale_id)`
+      .catch((e: Error) => console.warn(`[Migration] idx_${table}_sale_id:`, e.message))
+  }
+
+  // ── Stock alimentation : suivi par produit, conditionnements, mouvements ──
+  // Le suivi est opt-in (track_stock) : les produits non activés gardent le comportement historique.
+  await sql`
+    ALTER TABLE alimentation_products
+      ADD COLUMN IF NOT EXISTS track_stock BOOLEAN NOT NULL DEFAULT false,
+      ADD COLUMN IF NOT EXISTS base_unit TEXT NOT NULL DEFAULT 'pièce',
+      ADD COLUMN IF NOT EXISTS units_per_carton INTEGER CHECK (units_per_carton IS NULL OR units_per_carton > 0),
+      ADD COLUMN IF NOT EXISTS cartons_per_pallet INTEGER CHECK (cartons_per_pallet IS NULL OR cartons_per_pallet > 0),
+      ADD COLUMN IF NOT EXISTS low_stock_threshold NUMERIC(12,3) NOT NULL DEFAULT 0
+  `.catch((e: Error) => console.warn('[Migration] alimentation_products stock:', e.message))
+
+  await sql`ALTER TABLE alimentation_entry_items ADD COLUMN IF NOT EXISTS base_quantity NUMERIC(12,3)`
+    .catch((e: Error) => console.warn('[Migration] alimentation_entry_items.base_quantity:', e.message))
+
+  await sql`
+    ALTER TABLE sale_items
+    ADD COLUMN IF NOT EXISTS alimentation_product_id UUID REFERENCES alimentation_products(id) ON DELETE SET NULL
+  `.catch((e: Error) => console.warn('[Migration] sale_items.alimentation_product_id:', e.message))
+
+  await sql`
+    CREATE TABLE IF NOT EXISTS alimentation_stock_movements (
+      id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+      product_id UUID NOT NULL REFERENCES alimentation_products(id) ON DELETE CASCADE,
+      movement_type TEXT NOT NULL CHECK (movement_type IN ('entry', 'entry_reversal', 'sale', 'sale_reversal', 'inventory', 'adjustment', 'loss')),
+      quantity NUMERIC(12,3) NOT NULL,
+      stock_after NUMERIC(12,3) NOT NULL,
+      sale_id UUID REFERENCES sales(id) ON DELETE SET NULL,
+      entry_id UUID REFERENCES alimentation_entries(id) ON DELETE SET NULL,
+      note TEXT,
+      created_by UUID REFERENCES users(id),
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `.catch((e: Error) => console.warn('[Migration] alimentation_stock_movements:', e.message))
+  await sql`
+    CREATE INDEX IF NOT EXISTS idx_alim_stock_mvt_product ON alimentation_stock_movements(product_id, created_at DESC)
+  `.catch((e: Error) => console.warn('[Migration] idx_alim_stock_mvt_product:', e.message))
 
   console.log('[Migration] OK')
 }

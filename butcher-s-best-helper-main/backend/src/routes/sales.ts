@@ -4,9 +4,10 @@ import type { AppContext } from '../types/index.js'
 import { CreateSaleSchema, SalesQuerySchema, UpdateSaleSchema } from '../schemas/index.js'
 import { InventoryService } from '../services/inventory.js'
 import { LoyaltyService } from '../services/loyalty.js'
+import { AlimStockService } from '../services/alim-stock.js'
 import { Errors } from '../lib/errors.js'
 import { requireAuth, requireRole } from '../middleware/auth.js'
-import { generateSaleNumber } from '../lib/utils.js'
+import { generateSaleNumber, normalizePayments, parseSaleDate } from '../lib/utils.js'
 
 export const salesRoutes = new Hono<AppContext>()
 salesRoutes.use('*', requireAuth)
@@ -149,26 +150,29 @@ salesRoutes.post('/', zValidator('json', CreateSaleSchema), async (c) => {
   if (totalPaid < total - 1) throw Errors.badRequest(`Montant insuffisant : reçu ${totalPaid} XAF pour un total de ${total} XAF`)
 
   // 'mixte' si plusieurs modes, sinon le mode unique
-  const effectivePaymentMethod = body.payments.length === 1 ? body.payments[0].method : 'mixte'
+  // Montants réellement encaissés (monnaie rendue déduite) : c'est ce qui compte en caisse
+  const encaissements = normalizePayments(body.payments, total)
+  const effectivePaymentMethod = encaissements.length > 1 ? 'mixte' : (encaissements[0]?.method ?? body.payments[0].method)
+  const saleDate = parseSaleDate(body.sale_date)
 
   const { sale, saleItems, customer, pointsEarned } = await db.begin(async (tx) => {
     const txInventory = new InventoryService(tx as any)
     const txLoyalty = new LoyaltyService(tx as any, settings as any)
 
     const [sale] = await tx`
-      INSERT INTO sales (cashier_id, customer_id, total, discount, payment_method, points_used, points_earned)
-      VALUES (${user.id}, ${body.customer_id ?? null}, ${total}, ${totalDiscount}, ${effectivePaymentMethod}, ${body.points_used}, 0)
+      INSERT INTO sales (cashier_id, customer_id, total, discount, payment_method, points_used, points_earned, created_at)
+      VALUES (${user.id}, ${body.customer_id ?? null}, ${total}, ${totalDiscount}, ${effectivePaymentMethod}, ${body.points_used}, 0, ${saleDate})
       RETURNING *
     `
     if (!sale) throw Errors.internal('Erreur enregistrement vente')
 
     // Détail des paiements
-    const paymentRows = body.payments.map((p) => ({
+    const paymentRows = encaissements.map((p) => ({
       sale_id: sale.id,
       payment_method: p.method,
       amount: p.amount,
     }))
-    await tx`INSERT INTO sale_payments ${tx(paymentRows)}`
+    if (paymentRows.length > 0) await tx`INSERT INTO sale_payments ${tx(paymentRows)}`
 
     const saleItems = body.items.map((item) => ({
       sale_id: sale.id,
@@ -308,7 +312,8 @@ salesRoutes.put('/:id', requireRole('admin', 'manager'), zValidator('json', Upda
   const [sale] = await db`
     SELECT s.*,
       COALESCE(
-        json_agg(json_build_object('product_id', si.product_id::text, 'quantity', si.quantity, 'product_name', si.product_name))
+        json_agg(json_build_object('product_id', si.product_id::text, 'quantity', si.quantity, 'product_name', si.product_name,
+                                   'alimentation_product_id', si.alimentation_product_id::text))
         FILTER (WHERE si.id IS NOT NULL), '[]'
       ) AS sale_items
     FROM sales s
@@ -321,8 +326,11 @@ salesRoutes.put('/:id', requireRole('admin', 'manager'), zValidator('json', Upda
   const subtotal = body.items.reduce((s, i) => s + i.quantity * i.unit_price, 0)
   const total = Math.max(0, subtotal - body.discount)
 
-  const oldItems = sale.sale_items as Array<{ product_id: string | null; quantity: number; product_name: string }>
+  const oldItems = sale.sale_items as Array<{ product_id: string | null; quantity: number; product_name: string; alimentation_product_id: string | null }>
   const isPosSale = !sale.source || sale.source === 'pos'
+  const isAlimSale = sale.source === 'alimentation'
+  // Produit alimentation des lignes : fourni par le client, sinon repris de la ligne d'origine du même nom
+  const alimIdByName = new Map(oldItems.filter((i) => i.alimentation_product_id).map((i) => [i.product_name, i.alimentation_product_id]))
 
   await db.begin(async (tx) => {
     const txInventory = new InventoryService(tx as any)
@@ -335,6 +343,30 @@ salesRoutes.put('/:id', requireRole('admin', 'manager'), zValidator('json', Upda
 
       // 2. Valider les nouveaux articles (stock dispo après restauration)
       productMap = await txInventory.validateStock(body.items as any)
+    }
+
+    const txAlimStock = new AlimStockService(tx)
+    if (isAlimSale) await txAlimStock.restoreSale(oldItems, saleId, user.id, 'Modification ticket')
+
+    // Répartition des encaissements après modification
+    let newPayments: Array<{ method: string; amount: number }>
+    if (body.payment_method === 'mixte') {
+      // On garde la répartition mixte d'origine, ramenée au nouveau total
+      const oldRows = await tx`SELECT payment_method, amount FROM sale_payments WHERE sale_id = ${saleId}`
+      const oldLines = normalizePayments(
+        oldRows.map((r: any) => ({ method: r.payment_method as string, amount: Number(r.amount) })),
+        Number(sale.total),
+      )
+      const oldSum = oldLines.reduce((a, p) => a + p.amount, 0)
+      if (oldLines.length === 0 || oldSum <= 0) throw Errors.badRequest('Répartition mixte introuvable : choisissez un mode de paiement')
+      let remaining = total
+      newPayments = oldLines.map((p, i) => {
+        const amount = i === oldLines.length - 1 ? remaining : Math.round(p.amount * total / oldSum)
+        remaining -= amount
+        return { method: p.method, amount }
+      }).filter((p) => p.amount > 0)
+    } else {
+      newPayments = total > 0 ? [{ method: body.payment_method, amount: total }] : []
     }
 
     // 3. Supprimer anciens articles et paiements
@@ -352,14 +384,17 @@ salesRoutes.put('/:id', requireRole('admin', 'manager'), zValidator('json', Upda
       unit_price: item.unit_price,
       subtotal: item.quantity * item.unit_price,
       lot_id: item.lot_id ?? null,
+      alimentation_product_id: isAlimSale
+        ? (item.alimentation_product_id ?? alimIdByName.get(item.product_name ?? '') ?? null)
+        : null,
     }))
     await tx`INSERT INTO sale_items ${tx(newSaleItems)}`
+    if (isAlimSale) await txAlimStock.deductSale(newSaleItems, saleId, user.id)
 
-    // 5. Insérer le nouveau paiement
-    await tx`
-      INSERT INTO sale_payments (sale_id, payment_method, amount)
-      VALUES (${saleId}, ${body.payment_method}, ${total})
-    `
+    // 5. Insérer les nouveaux paiements
+    if (newPayments.length > 0) {
+      await tx`INSERT INTO sale_payments ${tx(newPayments.map((p) => ({ sale_id: saleId, payment_method: p.method, amount: p.amount })))}`
+    }
 
     if (isPosSale) {
       // 6. Déduire le nouveau stock boucherie uniquement
@@ -373,6 +408,12 @@ salesRoutes.put('/:id', requireRole('admin', 'manager'), zValidator('json', Upda
           modified_count = modified_count + 1
       WHERE id = ${saleId}
     `
+
+    // 7b. Garder la commande d'origine (shawarma / gérant) synchronisée avec la vente
+    if (body.payment_method !== 'mixte') {
+      await tx`UPDATE shawarma_orders SET payment_method = ${body.payment_method}, total = ${total} WHERE sale_id = ${saleId}`
+      await tx`UPDATE shop_orders SET payment_method = ${body.payment_method}, total = ${total}, updated_at = NOW() WHERE sale_id = ${saleId}`
+    }
 
     // 8. Journaliser la modification
     await tx`
@@ -397,7 +438,7 @@ salesRoutes.delete('/:id', requireRole('admin', 'manager'), async (c) => {
   const saleId = c.req.param('id')
 
   const [sale] = await db`
-    SELECT s.*, COALESCE(json_agg(json_build_object('product_id', si.product_id, 'quantity', si.quantity)) FILTER (WHERE si.id IS NOT NULL), '[]') AS sale_items
+    SELECT s.*, COALESCE(json_agg(json_build_object('product_id', si.product_id, 'quantity', si.quantity, 'alimentation_product_id', si.alimentation_product_id)) FILTER (WHERE si.id IS NOT NULL), '[]') AS sale_items
     FROM sales s
     LEFT JOIN sale_items si ON si.sale_id = s.id
     WHERE s.id = ${saleId}
@@ -407,6 +448,9 @@ salesRoutes.delete('/:id', requireRole('admin', 'manager'), async (c) => {
 
   const inventory = new InventoryService(db)
   await inventory.restoreStock(sale.sale_items as Array<{ product_id: string; quantity: number }>, saleId, user.id)
+  if (sale.source === 'alimentation') {
+    await db.begin((tx) => new AlimStockService(tx).restoreSale(sale.sale_items as any, saleId, user.id, 'Annulation vente'))
+  }
 
   if (sale.customer_id && (sale.points_earned as number) > 0) {
     await db`SELECT decrement_loyalty_points(${sale.customer_id}::uuid, ${sale.points_earned}::integer)`

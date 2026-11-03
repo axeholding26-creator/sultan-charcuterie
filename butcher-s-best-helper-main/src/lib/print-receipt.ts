@@ -66,7 +66,15 @@ function fmt(n: number): string {
 }
 
 /* ── Récupère le logo en base64 pour l'embarquer dans le blob ── */
-async function fetchLogoDataUrl(): Promise<string | null> {
+let logoCache: Promise<string | null> | null = null;
+
+function fetchLogoDataUrl(): Promise<string | null> {
+  // Chargé une seule fois (116 Ko) au lieu d'être relu à chaque ticket
+  logoCache ??= loadLogoDataUrl().then((v) => { if (!v) logoCache = null; return v; });
+  return logoCache;
+}
+
+async function loadLogoDataUrl(): Promise<string | null> {
   try {
     const res = await fetch("/logosultan.png");
     if (!res.ok) return null;
@@ -545,32 +553,91 @@ ${rowsHtml || `<div style="text-align:center;font-size:7.5pt;color:#555;padding:
 
 export async function printZReport(data: ZReportData): Promise<void> {
   const logo = await fetchLogoDataUrl();
-  openAndPrint(buildZReportHtml(data, logo));
+  await printHtml(buildZReportHtml(data, logo));
 }
 
 /* ── Impression ──────────────────────────────────────────────────── */
+/*
+ * Impression via un cadre (iframe) invisible plutôt qu'une fenêtre pop-up :
+ *  - pas de blocage par le bloqueur de pop-ups (le 2ᵉ ticket et les impressions
+ *    lancées après un appel réseau étaient régulièrement bloqués) ;
+ *  - impression déclenchée uniquement quand le document ET ses images sont chargés
+ *    (fini les tickets blancs) ;
+ *  - file d'attente : un ticket à la fois, le suivant part quand le précédent est terminé ;
+ *  - la promesse se résout après l'impression → la clôture peut attendre avant de déconnecter.
+ */
 
-function openAndPrint(html: string): void {
-  const blob = new Blob([html], { type: "text/html; charset=utf-8" });
-  const url  = URL.createObjectURL(blob);
-  const win  = window.open(url, "_blank", "width=420,height=640");
+let printQueue: Promise<void> = Promise.resolve();
+
+export function printHtml(html: string): Promise<void> {
+  const job = printQueue.then(() => printInFrame(html)).catch((e) => {
+    console.error("[Impression]", e);
+    printInPopup(html); // dernier recours
+  });
+  printQueue = job;
+  return job;
+}
+
+function printInFrame(html: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const frame = document.createElement("iframe");
+    frame.setAttribute("aria-hidden", "true");
+    frame.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;";
+
+    let finished = false;
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      // Laisser le spouleur récupérer le document avant de retirer le cadre
+      setTimeout(() => frame.remove(), 1000);
+      resolve();
+    };
+
+    frame.onload = async () => {
+      const win = frame.contentWindow;
+      const doc = frame.contentDocument;
+      if (!win || !doc) { frame.remove(); reject(new Error("Cadre d'impression indisponible")); return; }
+      try {
+        await Promise.all(Array.from(doc.images).map((img) =>
+          img.complete ? Promise.resolve() : new Promise<void>((r) => { img.onload = img.onerror = () => r(); })));
+        await doc.fonts?.ready;
+      } catch { /* on imprime quand même */ }
+      win.onafterprint = finish;
+      try {
+        win.focus();
+        win.print(); // bloquant sous Chrome/Edge jusqu'à la fermeture de la boîte d'impression
+      } catch (e) { frame.remove(); reject(e); return; }
+      // Sécurité si afterprint n'est pas émis (impression silencieuse / kiosque)
+      setTimeout(finish, 1500);
+    };
+
+    frame.srcdoc = html;
+    document.body.appendChild(frame);
+  });
+}
+
+function printInPopup(html: string): void {
+  const win = window.open("", "_blank", "width=420,height=640");
   if (!win) {
-    URL.revokeObjectURL(url);
-    alert("Popups bloqués — autorisez les popups pour ce site dans votre navigateur.");
+    alert("Impossible d'imprimer : autorisez les pop-ups pour ce site dans votre navigateur.");
     return;
   }
-  win.onafterprint = () => { win.close(); URL.revokeObjectURL(url); };
-  setTimeout(() => URL.revokeObjectURL(url), 30000);
-  setTimeout(() => { win.focus(); win.print(); }, 600);
+  win.document.open();
+  win.document.write(html);
+  win.document.close();
+  win.onafterprint = () => win.close();
+  win.onload = () => { win.focus(); win.print(); };
 }
 
 export async function printReceipt(data: ReceiptData): Promise<void> {
   const logo = await fetchLogoDataUrl();
-  openAndPrint(buildReceiptHtml(data, "CLIENT", logo));
+  await printHtml(buildReceiptHtml(data, "CLIENT", logo));
 }
 
 export async function printReceiptDual(data: ReceiptData): Promise<void> {
   const logo = await fetchLogoDataUrl();
-  openAndPrint(buildReceiptHtml(data, "CLIENT", logo));
-  setTimeout(() => openAndPrint(buildReceiptHtml(data, "CAISSIERE", logo)), 2500);
+  // Les deux exemplaires passent par la file : le ticket caissière part après le ticket client
+  const client = printHtml(buildReceiptHtml(data, "CLIENT", logo));
+  const caisse = printHtml(buildReceiptHtml(data, "CAISSIERE", logo));
+  await Promise.all([client, caisse]);
 }

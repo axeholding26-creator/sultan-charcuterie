@@ -8,6 +8,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { FileText, BarChart3, CalendarRange, TrendingUp, TrendingDown, Wallet, ShoppingBag, Package } from "lucide-react";
 import { formatXAF } from "@/lib/format";
+import { printHtml } from "@/lib/print-receipt";
 
 export const Route = createFileRoute("/reports")({ component: ReportsPage });
 
@@ -451,14 +452,7 @@ function ReportsPage() {
   const exportPDF = () => {
     const periodLabel = period === "custom" ? customLabel : period;
     const srcLabel = sourceFilter !== "all" ? ` — ${SOURCE_DISPLAY[sourceFilter]}` : "";
-    const html = buildReportHtml(data, `${periodLabel}${srcLabel}`);
-    const blob = new Blob([html], { type: "text/html; charset=utf-8" });
-    const url  = URL.createObjectURL(blob);
-    const win  = window.open(url, "_blank", "width=960,height=800");
-    if (!win) { URL.revokeObjectURL(url); alert("Popups bloqués"); return; }
-    win.onafterprint = () => { win.close(); URL.revokeObjectURL(url); };
-    setTimeout(() => URL.revokeObjectURL(url), 60000);
-    setTimeout(() => { win.focus(); win.print(); }, 600);
+    void printHtml(buildReportHtml(data, `${periodLabel}${srcLabel}`));
   };
 
   const { summary, by_payment_method, top_products } = data;

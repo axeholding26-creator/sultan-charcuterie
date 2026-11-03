@@ -1,3 +1,5 @@
+import { Errors } from './errors.js'
+
 // Génère un numéro de vente lisible: VNT-20250430-0042
 export function generateSaleNumber(createdAt: string | Date, id: string): string {
   const iso = createdAt instanceof Date ? createdAt.toISOString() : String(createdAt)
@@ -49,6 +51,38 @@ export function dayRangeWAT(dateStr?: string): { from: string; to: string } {
     from: `${date}T00:00:00+01:00`,
     to: `${date}T23:59:59+01:00`,
   }
+}
+
+// Date d'une vente saisie a posteriori (coupure de courant, panne…).
+// Sans valeur → maintenant. Refuse les dates invalides ou dans le futur.
+export function parseSaleDate(raw?: string | null): Date {
+  if (!raw) return new Date()
+  const d = new Date(raw)
+  if (Number.isNaN(d.getTime())) throw Errors.badRequest(`Date de vente invalide : ${raw}`)
+  if (d.getTime() > Date.now() + 5 * 60 * 1000) throw Errors.badRequest('La date de vente ne peut pas être dans le futur')
+  return d
+}
+
+// Ramène les paiements reçus au montant réellement encaissé (total de la vente).
+// La monnaie rendue sort de la caisse en espèces : l'excédent est retiré
+// d'abord des lignes espèces, puis (cas rare) des autres lignes en partant de la fin.
+export function normalizePayments(
+  payments: Array<{ method: string; amount: number }>,
+  total: number,
+): Array<{ method: string; amount: number }> {
+  const merged = new Map<string, number>()
+  for (const p of payments) merged.set(p.method, (merged.get(p.method) ?? 0) + Number(p.amount))
+  const lines = [...merged].map(([method, amount]) => ({ method, amount }))
+
+  let excess = lines.reduce((s, p) => s + p.amount, 0) - total
+  const order = [...lines.filter((p) => p.method === 'cash'), ...lines.filter((p) => p.method !== 'cash').reverse()]
+  for (const line of order) {
+    if (excess <= 0) break
+    const cut = Math.min(line.amount, excess)
+    line.amount -= cut
+    excess -= cut
+  }
+  return lines.filter((p) => p.amount > 0)
 }
 
 // Buildeur CSV minimaliste (sans dépendance)

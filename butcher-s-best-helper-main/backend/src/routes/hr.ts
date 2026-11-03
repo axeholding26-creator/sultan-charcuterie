@@ -7,6 +7,7 @@ import { requireAuth, requireRole } from '../middleware/auth.js'
 
 export const hrRoutes = new Hono<AppContext>()
 hrRoutes.use('*', requireAuth)
+hrRoutes.use('*', requireRole('admin'))
 
 const DateField = z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().nullable()
 

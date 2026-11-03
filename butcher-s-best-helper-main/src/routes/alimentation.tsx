@@ -13,11 +13,12 @@ import {
   Plus, Minus, Trash2, ShoppingCart, Settings2, BarChart3,
   Receipt, Zap, ChevronDown, ChevronRight, TrendingUp, TrendingDown,
   Wallet, Package, LayoutGrid, Truck, Archive, Search, X,
-  ShoppingBag, Star, CalendarDays, AlertTriangle,
+  ShoppingBag, Star, CalendarDays, CalendarClock, AlertTriangle,
 } from "lucide-react";
 import { toast } from "sonner";
 import { formatXAF } from "@/lib/format";
 import { cn } from "@/lib/utils";
+import { StockTab } from "@/components/alimentation/StockTab";
 import { AppShell } from "@/components/AppShell";
 
 export const Route = createFileRoute("/alimentation")({ component: AlimentationPage });
@@ -25,7 +26,7 @@ export const Route = createFileRoute("/alimentation")({ component: AlimentationP
 // ── Types ──────────────────────────────────────────────────────────────────────
 
 type Category = { id: string; name: string; sort_order: number };
-type Product  = { id: string; category_id: string | null; category_name: string | null; name: string; price: number; purchase_price: number; available: boolean; stock_quantity?: number };
+type Product  = { id: string; category_id: string | null; category_name: string | null; name: string; price: number; purchase_price: number; available: boolean; sold_by_weight: boolean; stock_quantity?: number; track_stock?: boolean; base_unit?: string };
 
 type AlimEntryItem = {
   id: string;
@@ -63,7 +64,7 @@ type AlimEntryStats = {
 type StockProduct = { id: string; name: string; stock_quantity: number; available: boolean; category_name: string | null };
 
 type Supplier = { id: string; name: string };
-type CartItem = { product_id: string; name: string; quantity: number; unit_price: number };
+type CartItem = { _key: string; product_id: string; name: string; quantity: number; unit_price: number };
 
 type AlimStats = {
   range: { from: string; to: string };
@@ -187,6 +188,7 @@ type PeriodConfig = { period: string; from: string; to: string };
 
 function periodParams(cfg: PeriodConfig): Record<string, string> {
   if (cfg.period === "custom") return { period: "custom", from: cfg.from, to: cfg.to };
+  if (cfg.period === "all") return { period: "custom", from: "2020-01-01T00:00:00", to: new Date().toISOString() };
   return { period: cfg.period };
 }
 
@@ -195,6 +197,7 @@ const ALL_PERIODS = [
   { v: "week",   l: "7 j" },
   { v: "month",  l: "30 j" },
   { v: "year",   l: "1 an" },
+  { v: "all",    l: "Tout" },
   { v: "custom", l: "Personnalisé" },
 ];
 
@@ -245,7 +248,7 @@ function AlimentationPage() {
   const canManage = user?.role === "admin" || user?.role === "manager" || user?.role === "employee";
   const isAdmin   = user?.role === "admin" || user?.role === "manager";
 
-  type Tab = "pos" | "dashboard" | "ventes" | "charges" | "entrees" | "catalogue" | "rentabilite";
+  type Tab = "pos" | "dashboard" | "ventes" | "charges" | "entrees" | "stock" | "catalogue" | "rentabilite";
   const [tab, setTab] = useState<Tab>("pos");
 
   // Catalogue + POS shared state
@@ -255,11 +258,16 @@ function AlimentationPage() {
   const [cart,         setCart]         = useState<CartItem[]>([]);
   const [cartOpen,     setCartOpen]     = useState(false);
   const [payment,      setPayment]      = useState("cash");
+  const [weightDialog, setWeightDialog] = useState<Product | null>(null);
+  const [gramsInput,   setGramsInput]   = useState("");
   const [submitting,   setSubmitting]   = useState(false);
+  const [saleDate,     setSaleDate]     = useState("");
+  const alimYesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+  const getAlimSaleDateISO = () => saleDate ? `${saleDate}T11:00:00.000Z` : undefined;
   const [editingCat,   setEditingCat]   = useState<Category | null | "new">(null);
   const [catName,      setCatName]      = useState("");
   const [editingProd,  setEditingProd]  = useState<Product | null | "new">(null);
-  const [prodForm,     setProdForm]     = useState({ name: "", price: "", purchase_price: "", category_id: "none", available: true });
+  const [prodForm,     setProdForm]     = useState({ name: "", price: "", purchase_price: "", category_id: "none", available: true, sold_by_weight: false });
 
   const loadData = async () => {
     try {
@@ -278,35 +286,79 @@ function AlimentationPage() {
 
   const visibleProds = activeCat ? products.filter(p => p.category_id === activeCat) : products;
   const cartTotal    = cart.reduce((s, c) => s + c.quantity * c.unit_price, 0);
-  const cartCount    = cart.reduce((s, c) => s + c.quantity, 0);
+  const cartCount    = cart.reduce((s, c) => s + (c.quantity < 1 ? 1 : Math.round(c.quantity)), 0);
+
+  // Quantité restante vendable pour un produit suivi (stock − panier)
+  const remainingStock = (p: Product) =>
+    Number(p.stock_quantity ?? 0) - cart.filter(c => c.product_id === p.id).reduce((s, c) => s + c.quantity, 0);
 
   const addToCart = (p: Product) => {
     if (!p.available) return;
+    if (p.track_stock && !p.sold_by_weight && remainingStock(p) < 1) {
+      toast.error(`Stock épuisé pour « ${p.name} »`);
+      return;
+    }
+    if (p.sold_by_weight) {
+      setGramsInput("");
+      setWeightDialog(p);
+      return;
+    }
     setCart(prev => {
       const idx = prev.findIndex(c => c.product_id === p.id);
       if (idx >= 0) {
         const n = [...prev]; n[idx] = { ...n[idx], quantity: n[idx].quantity + 1 }; return n;
       }
-      return [...prev, { product_id: p.id, name: p.name, quantity: 1, unit_price: Number(p.price) }];
+      return [...prev, { _key: p.id, product_id: p.id, name: p.name, quantity: 1, unit_price: Number(p.price) }];
     });
   };
 
-  const updateQty = (id: string, delta: number) =>
+  const confirmWeight = () => {
+    const grams = Number(gramsInput);
+    if (!weightDialog || !grams || grams <= 0) return;
+    const kgQty = grams / 1000;
+    if (weightDialog.track_stock && remainingStock(weightDialog) < kgQty) {
+      toast.error(`Stock insuffisant pour « ${weightDialog.name} » (${remainingStock(weightDialog).toFixed(3)} kg)`);
+      return;
+    }
+    const key = `${weightDialog.id}_${Date.now()}`;
+    setCart(prev => [...prev, {
+      _key: key,
+      product_id: weightDialog.id,
+      name: `${weightDialog.name} ${grams}g`,
+      quantity: kgQty,
+      unit_price: Number(weightDialog.price),
+    }]);
+    setWeightDialog(null);
+  };
+
+  const updateQty = (key: string, delta: number) => {
+    const line = cart.find(c => c._key === key);
+    const prod = line && products.find(p => p.id === line.product_id);
+    if (delta > 0 && prod?.track_stock && remainingStock(prod) < delta) {
+      toast.error(`Stock épuisé pour « ${prod.name} »`);
+      return;
+    }
     setCart(prev =>
-      prev.map(c => c.product_id === id ? { ...c, quantity: Math.max(0, c.quantity + delta) } : c)
+      prev.map(c => c._key === key ? { ...c, quantity: Math.max(0, c.quantity + delta) } : c)
           .filter(c => c.quantity > 0),
     );
+  };
 
   const checkout = async () => {
     if (!cart.length) { toast.error("Panier vide"); return; }
     setSubmitting(true);
     try {
       await api.alimentation.checkout({
-        items: cart.map(c => ({ product_id: c.product_id, name: c.name, quantity: c.quantity, unit_price: c.unit_price })),
+        items: cart.map(c => {
+          const catalogueName = products.find(p => p.id === c.product_id)?.name ?? c.name;
+          return { product_id: c.product_id, name: catalogueName, quantity: c.quantity, unit_price: c.unit_price };
+        }),
         payment_method: payment,
+        ...(getAlimSaleDateISO() ? { sale_date: getAlimSaleDateISO() } : {}),
       });
       toast.success("Vente enregistrée !");
       setCart([]); setCartOpen(false); setPayment("cash");
+      void loadData(); // stock à jour
     } catch (e) { toast.error(e instanceof Error ? e.message : "Erreur"); }
     setSubmitting(false);
   };
@@ -336,6 +388,7 @@ function AlimentationPage() {
       purchase_price: parseFloat(prodForm.purchase_price) || 0,
       category_id: prodForm.category_id === "none" ? null : prodForm.category_id || null,
       available: prodForm.available,
+      sold_by_weight: prodForm.sold_by_weight,
     };
     try {
       if (editingProd === "new") await api.alimentation.createProduct(body);
@@ -361,6 +414,7 @@ function AlimentationPage() {
     { v: "pos",         l: "Caisse",          icon: <ShoppingCart className="h-3.5 w-3.5" /> },
     { v: "dashboard",   l: "Tableau de bord", icon: <BarChart3     className="h-3.5 w-3.5" /> },
     { v: "entrees",     l: "Entrées",         icon: <Truck         className="h-3.5 w-3.5" /> },
+    { v: "stock",       l: "Stock",           icon: <Archive       className="h-3.5 w-3.5" /> },
     { v: "ventes",      l: "Ventes",          icon: <Receipt       className="h-3.5 w-3.5" /> },
     { v: "charges",     l: "Charges",         icon: <Zap           className="h-3.5 w-3.5" /> },
     { v: "rentabilite", l: "Rentabilité",     icon: <TrendingUp    className="h-3.5 w-3.5" /> },
@@ -444,7 +498,14 @@ function AlimentationPage() {
           ) : (
             <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5">
               {visibleProds.map(p => {
-                const inCart = cart.find(c => c.product_id === p.id);
+                const inCart = !p.sold_by_weight ? cart.find(c => c.product_id === p.id) : null;
+                const totalWeightKg = p.sold_by_weight
+                  ? cart.filter(c => c.product_id === p.id).reduce((s, c) => s + c.quantity, 0)
+                  : 0;
+                const hasInCart = inCart || totalWeightKg > 0;
+                const badgeLabel = p.sold_by_weight && totalWeightKg > 0
+                  ? (totalWeightKg < 1 ? `${Math.round(totalWeightKg * 1000)}g` : `${(totalWeightKg).toFixed(1)}kg`)
+                  : inCart ? String(inCart.quantity) : null;
                 return (
                   <button
                     key={p.id}
@@ -455,16 +516,25 @@ function AlimentationPage() {
                       p.available
                         ? "border-border hover:border-primary hover:shadow-md cursor-pointer active:scale-95"
                         : "opacity-40 cursor-not-allowed border-border",
-                      inCart ? "border-primary ring-1 ring-primary/30 bg-primary/5" : "bg-card",
+                      hasInCart ? "border-primary ring-1 ring-primary/30 bg-primary/5" : "bg-card",
                     )}
                   >
-                    <div className="w-10 h-10 rounded-full bg-green-500/10 flex items-center justify-center mb-2 text-xl">🛒</div>
+                    <div className="w-10 h-10 rounded-full bg-green-500/10 flex items-center justify-center mb-2 text-xl">
+                      {p.sold_by_weight ? "⚖️" : "🛒"}
+                    </div>
                     <div className="text-sm font-semibold leading-tight mb-0.5">{p.name}</div>
                     <div className="text-[11px] text-muted-foreground mb-2">{p.category_name ?? "—"}</div>
-                    <div className="font-bold text-primary text-sm">{formatXAF(p.price)}</div>
-                    {inCart && (
-                      <span className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-primary text-primary-foreground text-xs flex items-center justify-center font-bold">
-                        {inCart.quantity}
+                    <div className="font-bold text-primary text-sm">
+                      {formatXAF(p.price)}{p.sold_by_weight ? "/kg" : ""}
+                    </div>
+                    {p.track_stock && (
+                      <div className={cn("text-[11px] mt-1 tabular-nums", Number(p.stock_quantity ?? 0) <= 0 ? "text-red-600 font-semibold" : "text-muted-foreground")}>
+                        {Number(p.stock_quantity ?? 0) <= 0 ? "Rupture de stock" : `Stock : ${Number(p.stock_quantity).toLocaleString("fr-FR")} ${p.base_unit ?? ""}`}
+                      </div>
+                    )}
+                    {badgeLabel && (
+                      <span className="absolute -top-1.5 -right-1.5 min-w-5 h-5 px-1 rounded-full bg-primary text-primary-foreground text-xs flex items-center justify-center font-bold">
+                        {badgeLabel}
                       </span>
                     )}
                     {!p.available && (
@@ -480,11 +550,52 @@ function AlimentationPage() {
         </div>
       )}
 
+      {/* ══ Dialogue pesée ══ */}
+      {weightDialog && (
+        <Dialog open onOpenChange={() => setWeightDialog(null)}>
+          <DialogContent className="max-w-xs">
+            <DialogHeader>
+              <DialogTitle>⚖️ Peser — {weightDialog.name}</DialogTitle>
+            </DialogHeader>
+            <div className="space-y-3 py-1">
+              <div>
+                <Label className="text-xs text-muted-foreground mb-1.5 block">Poids (grammes)</Label>
+                <Input
+                  type="number" min="1" step="1"
+                  value={gramsInput}
+                  onChange={e => setGramsInput(e.target.value)}
+                  onKeyDown={e => e.key === "Enter" && confirmWeight()}
+                  placeholder="ex: 500"
+                  autoFocus
+                  className="text-lg font-semibold text-center"
+                />
+              </div>
+              {gramsInput && Number(gramsInput) > 0 && (
+                <div className="rounded-lg bg-primary/5 border border-primary/20 px-4 py-3 text-center">
+                  <div className="text-xs text-muted-foreground mb-0.5">Prix pour {gramsInput} g</div>
+                  <div className="text-2xl font-extrabold text-primary tabular-nums">
+                    {formatXAF(Math.round(Number(gramsInput) / 1000 * weightDialog.price))}
+                  </div>
+                  <div className="text-xs text-muted-foreground mt-0.5">({formatXAF(weightDialog.price)}/kg)</div>
+                </div>
+              )}
+            </div>
+            <DialogFooter>
+              <Button variant="outline" onClick={() => setWeightDialog(null)}>Annuler</Button>
+              <Button onClick={confirmWeight} disabled={!gramsInput || Number(gramsInput) <= 0}>
+                Ajouter au panier
+              </Button>
+            </DialogFooter>
+          </DialogContent>
+        </Dialog>
+      )}
+
       {/* ══ Dashboard ══ */}
       {tab === "dashboard" && <DashboardTab />}
 
       {/* ══ Entrées ══ */}
       {tab === "entrees" && <EntreesTab products={products} isAdmin={isAdmin} />}
+      {tab === "stock" && <StockTab canAdjust={isAdmin} />}
 
       {/* ══ Ventes ══ */}
       {tab === "ventes" && <VentesTab isAdmin={isAdmin} />}
@@ -528,7 +639,7 @@ function AlimentationPage() {
           <section>
             <div className="flex items-center justify-between mb-3">
               <h3 className="text-base font-semibold">Produits ({products.length})</h3>
-              <Button size="sm" onClick={() => { setProdForm({ name: "", price: "", purchase_price: "", category_id: "none", available: true }); setEditingProd("new"); }}>
+              <Button size="sm" onClick={() => { setProdForm({ name: "", price: "", purchase_price: "", category_id: "none", available: true, sold_by_weight: false }); setEditingProd("new"); }}>
                 <Plus className="h-4 w-4 mr-1" />Ajouter
               </Button>
             </div>
@@ -536,10 +647,12 @@ function AlimentationPage() {
               {products.map(p => (
                 <div key={p.id} className={cn("flex items-center gap-3 px-4 py-3 hover:bg-muted/20 transition-colors", !p.available && "opacity-50")}>
                   <div className="flex-1 min-w-0">
-                    <div className="text-sm font-medium">{p.name}</div>
+                    <div className="text-sm font-medium">
+                      {p.sold_by_weight && <span className="mr-1">⚖️</span>}{p.name}
+                    </div>
                     <div className="text-xs text-muted-foreground">
-                      {p.category_name ?? "Sans catégorie"} · Vente: {formatXAF(p.price)}
-                      {p.purchase_price > 0 && <> · Achat: {formatXAF(p.purchase_price)}</>}
+                      {p.category_name ?? "Sans catégorie"} · Vente: {formatXAF(p.price)}{p.sold_by_weight ? "/kg" : ""}
+                      {p.purchase_price > 0 && <> · Achat: {formatXAF(p.purchase_price)}{p.sold_by_weight ? "/kg" : ""}</>}
                     </div>
                   </div>
                   <button
@@ -552,7 +665,7 @@ function AlimentationPage() {
                     )}
                   >{p.available ? "Dispo" : "Indispo"}</button>
                   <Button variant="ghost" size="sm" onClick={() => {
-                    setProdForm({ name: p.name, price: String(p.price), purchase_price: String(p.purchase_price ?? 0), category_id: p.category_id ?? "none", available: p.available });
+                    setProdForm({ name: p.name, price: String(p.price), purchase_price: String(p.purchase_price ?? 0), category_id: p.category_id ?? "none", available: p.available, sold_by_weight: p.sold_by_weight ?? false });
                     setEditingProd(p);
                   }}>Modifier</Button>
                   <Button variant="ghost" size="sm" className="text-destructive hover:text-destructive" onClick={() => deleteProd(p.id)}>Suppr.</Button>
@@ -573,27 +686,39 @@ function AlimentationPage() {
             <SheetTitle>Panier ({cartCount} article{cartCount > 1 ? "s" : ""})</SheetTitle>
           </SheetHeader>
           <div className="mt-4 flex-1 overflow-y-auto space-y-3">
-            {cart.map(item => (
-              <div key={item.product_id} className="flex items-center gap-2">
-                <div className="flex-1 min-w-0">
-                  <div className="text-sm font-medium truncate">{item.name}</div>
-                  <div className="text-xs text-muted-foreground">{formatXAF(item.unit_price)} / u</div>
-                </div>
-                <div className="flex items-center gap-1">
-                  <button onClick={() => updateQty(item.product_id, -1)} className="w-7 h-7 rounded-full border border-border flex items-center justify-center hover:bg-muted transition-colors">
-                    <Minus className="h-3 w-3" />
+            {cart.map(item => {
+              const isWeight = !Number.isInteger(item.quantity) || item.quantity < 1;
+              const weightGrams = Math.round(item.quantity * 1000);
+              return (
+                <div key={item._key} className="flex items-center gap-2">
+                  <div className="flex-1 min-w-0">
+                    <div className="text-sm font-medium truncate">{item.name}</div>
+                    <div className="text-xs text-muted-foreground">
+                      {formatXAF(item.unit_price)} / {isWeight ? "kg" : "u"}
+                    </div>
+                  </div>
+                  {isWeight ? (
+                    <span className="text-sm font-semibold text-muted-foreground tabular-nums">
+                      {weightGrams >= 1000 ? `${(weightGrams/1000).toFixed(3).replace(/\.?0+$/, '')} kg` : `${weightGrams} g`}
+                    </span>
+                  ) : (
+                    <div className="flex items-center gap-1">
+                      <button onClick={() => updateQty(item._key, -1)} className="w-7 h-7 rounded-full border border-border flex items-center justify-center hover:bg-muted transition-colors">
+                        <Minus className="h-3 w-3" />
+                      </button>
+                      <span className="w-6 text-center text-sm font-bold tabular-nums">{item.quantity}</span>
+                      <button onClick={() => updateQty(item._key, 1)} className="w-7 h-7 rounded-full border border-border flex items-center justify-center hover:bg-muted transition-colors">
+                        <Plus className="h-3 w-3" />
+                      </button>
+                    </div>
+                  )}
+                  <div className="text-sm font-semibold tabular-nums w-20 text-right">{formatXAF(item.quantity * item.unit_price)}</div>
+                  <button onClick={() => updateQty(item._key, -item.quantity)} className="text-destructive hover:text-destructive/80 transition-colors">
+                    <Trash2 className="h-4 w-4" />
                   </button>
-                  <span className="w-6 text-center text-sm font-bold tabular-nums">{item.quantity}</span>
-                  <button onClick={() => updateQty(item.product_id, 1)} className="w-7 h-7 rounded-full border border-border flex items-center justify-center hover:bg-muted transition-colors">
-                    <Plus className="h-3 w-3" />
-                  </button>
                 </div>
-                <div className="text-sm font-semibold tabular-nums w-20 text-right">{formatXAF(item.quantity * item.unit_price)}</div>
-                <button onClick={() => updateQty(item.product_id, -item.quantity)} className="text-destructive hover:text-destructive/80 transition-colors">
-                  <Trash2 className="h-4 w-4" />
-                </button>
-              </div>
-            ))}
+              );
+            })}
             {cart.length === 0 && <p className="text-center text-sm text-muted-foreground py-8">Panier vide</p>}
           </div>
           {cart.length > 0 && (
@@ -611,8 +736,29 @@ function AlimentationPage() {
                   </SelectContent>
                 </Select>
               </div>
+              {/* Mode saisie différée */}
+              <div>
+                {saleDate ? (
+                  <div className="flex items-center gap-2 rounded-lg border border-amber-400/60 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 mb-2">
+                    <Zap className="h-4 w-4 text-amber-500 flex-shrink-0 animate-pulse" />
+                    <input
+                      type="date"
+                      value={saleDate}
+                      max={alimYesterday}
+                      onChange={(e) => setSaleDate(e.target.value)}
+                      className="flex-1 rounded border border-amber-300 dark:border-amber-700 bg-white dark:bg-amber-900/40 px-2 py-1 text-sm font-medium text-amber-900 dark:text-amber-200 focus:outline-none"
+                    />
+                    <button onClick={() => setSaleDate("")} className="text-amber-500 hover:text-amber-700 text-xs shrink-0">✕</button>
+                  </div>
+                ) : (
+                  <Button variant="outline" size="sm" className="w-full text-amber-700 border-amber-300 hover:bg-amber-50 dark:border-amber-700 dark:text-amber-400 dark:hover:bg-amber-950/40 mb-2" onClick={() => setSaleDate(alimYesterday)}>
+                    <CalendarClock className="h-4 w-4 mr-2" />
+                    Saisie différée (coupure électricité)
+                  </Button>
+                )}
+              </div>
               <Button className="w-full" size="lg" onClick={checkout} disabled={submitting}>
-                {submitting ? "Enregistrement…" : "Encaisser"}
+                {submitting ? "Enregistrement…" : saleDate ? `Encaisser — ${saleDate}` : "Encaisser"}
               </Button>
               <Button variant="outline" className="w-full" onClick={() => { setCart([]); setCartOpen(false); }}>
                 Vider le panier
@@ -651,13 +797,22 @@ function AlimentationPage() {
               <Label>Nom</Label>
               <Input value={prodForm.name} onChange={e => setProdForm(f => ({ ...f, name: e.target.value }))} placeholder="Baguette" className="mt-1" />
             </div>
-            <div>
-              <Label>Prix de vente (FCFA)</Label>
-              <Input type="number" min="0" value={prodForm.price} onChange={e => setProdForm(f => ({ ...f, price: e.target.value }))} placeholder="500" className="mt-1" />
+            <div className="flex items-center gap-2 rounded-lg border border-amber-300/50 bg-amber-50/50 dark:bg-amber-950/20 dark:border-amber-800/40 px-3 py-2.5">
+              <input type="checkbox" id="prod-weight" checked={prodForm.sold_by_weight}
+                onChange={e => setProdForm(f => ({ ...f, sold_by_weight: e.target.checked }))} className="h-4 w-4 rounded" />
+              <div>
+                <Label htmlFor="prod-weight" className="cursor-pointer">⚖️ Vendu au poids (prix/kg)</Label>
+                <p className="text-xs text-muted-foreground">Le caissier saisit le poids en grammes lors de la vente</p>
+              </div>
             </div>
             <div>
-              <Label>Prix d'achat (FCFA)</Label>
-              <Input type="number" min="0" value={prodForm.purchase_price} onChange={e => setProdForm(f => ({ ...f, purchase_price: e.target.value }))} placeholder="300" className="mt-1" />
+              <Label>{prodForm.sold_by_weight ? "Prix de vente (FCFA / kg)" : "Prix de vente (FCFA)"}</Label>
+              <Input type="number" min="0" value={prodForm.price} onChange={e => setProdForm(f => ({ ...f, price: e.target.value }))} placeholder={prodForm.sold_by_weight ? "1000" : "500"} className="mt-1" />
+              {prodForm.sold_by_weight && <p className="text-xs text-muted-foreground mt-1">Ex: 1000 = 1000 XAF/kg → 500g = 500 XAF</p>}
+            </div>
+            <div>
+              <Label>{prodForm.sold_by_weight ? "Prix d'achat (FCFA / kg)" : "Prix d'achat (FCFA)"}</Label>
+              <Input type="number" min="0" value={prodForm.purchase_price} onChange={e => setProdForm(f => ({ ...f, purchase_price: e.target.value }))} placeholder={prodForm.sold_by_weight ? "700" : "300"} className="mt-1" />
               <p className="text-xs text-muted-foreground mt-1">Utilisé pour calculer la rentabilité par produit</p>
             </div>
             <div>
@@ -1480,7 +1635,7 @@ function ChargesTab({ isAdmin }: { isAdmin: boolean }) {
 
 // ══ EntreesTab ════════════════════════════════════════════════════════════════
 
-const UNITS = ["unité", "kg", "g", "L", "cL", "caisse", "sac", "pack", "boîte", "bouteille", "carton", "lot"];
+const UNITS = ["unité", "kg", "g", "L", "cL", "caisse", "sac", "pack", "boîte", "bouteille", "carton", "palette", "lot"];
 
 const ENTRY_STATUS: Record<string, { l: string; cls: string }> = {
   active:   { l: "En stock",  cls: "bg-emerald-50 text-emerald-700 border-emerald-300 dark:bg-emerald-950/30 dark:text-emerald-400 dark:border-emerald-700" },
@@ -1520,7 +1675,7 @@ const emptyItem = (): ItemRow => ({
 function EntreesTab({ products, isAdmin }: { products: Product[]; isAdmin: boolean }) {
   const today = new Date().toISOString().slice(0, 10);
 
-  const [periodCfg,     setPeriodCfg]     = useState<PeriodConfig>({ period: "month", from: "", to: "" });
+  const [periodCfg,     setPeriodCfg]     = useState<PeriodConfig>({ period: "all", from: "", to: "" });
   const [stats,         setStats]         = useState<AlimEntryStats | null>(null);
   const [statsLoading,  setStatsLoading]  = useState(false);
   const [entries,       setEntries]       = useState<AlimEntry[]>([]);
@@ -1545,6 +1700,7 @@ function EntreesTab({ products, isAdmin }: { products: Product[]; isAdmin: boole
 
   const periodDateRange = useCallback(() => {
     if (periodCfg.period === "custom") return { from: periodCfg.from, to: periodCfg.to };
+    if (periodCfg.period === "all") return { from: "", to: "" };
     const now = new Date();
     const to = now.toISOString().slice(0, 10);
     const days: Record<string, number> = { today: 0, week: 7, month: 30, year: 365 };
@@ -1567,7 +1723,7 @@ function EntreesTab({ products, isAdmin }: { products: Product[]; isAdmin: boole
     setEntriesLoading(true);
     const { from, to } = periodDateRange();
     try {
-      const res = await api.alimentation.entries.list({ from, to, page: p, limit: 20 }) as {
+      const res = await api.alimentation.entries.list({ from, to, page: p, limit: 50 }) as {
         data: AlimEntry[]; meta: { total: number; pages: number };
       };
       setEntries(res.data ?? []);
@@ -2215,7 +2371,9 @@ type ProfitRow = {
   purchase_price: number;
   avg_unit_cost: number | null;
   available: boolean;
+  sold_by_weight: boolean;
   category_name: string | null;
+  source: string;
   qty_sold: number;
   ca: number;
   total_cost: number;
@@ -2246,7 +2404,7 @@ function marginBgColor(pct: number | null): string {
 }
 
 function RentabiliteTab() {
-  const [periodCfg,      setPeriodCfg]      = useState<PeriodConfig>({ period: "month", from: "", to: "" });
+  const [periodCfg,      setPeriodCfg]      = useState<PeriodConfig>({ period: "all", from: "", to: "" });
   const [data,           setData]           = useState<ProfitData | null>(null);
   const [loading,        setLoading]        = useState(false);
   const [sortBy,         setSortBy]         = useState<SortKey>("ca");
@@ -2407,13 +2565,28 @@ function RentabiliteTab() {
                     {sorted.map(row => (
                       <tr key={row.id} className="hover:bg-secondary/20 transition-colors">
                         <td className="px-4 py-3">
-                          <div className="font-semibold leading-tight">{row.name}</div>
+                          <div className="font-semibold leading-tight flex items-center gap-1.5 flex-wrap">
+                            {row.name}
+                            {row.source === "boucherie" && (
+                              <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-orange-100 text-orange-700 dark:bg-orange-950/40 dark:text-orange-400 border border-orange-200 dark:border-orange-800/40 shrink-0">
+                                Boucherie
+                              </span>
+                            )}
+                          </div>
                           {row.category_name && (
                             <div className="text-xs text-muted-foreground mt-0.5">{row.category_name}</div>
                           )}
                         </td>
                         <td className="px-3 py-3 text-right tabular-nums text-muted-foreground">
-                          {row.qty_sold > 0 ? <span className="text-foreground font-medium">{row.qty_sold}</span> : "—"}
+                          {row.qty_sold > 0 ? (
+                            <span className="text-foreground font-medium">
+                              {row.sold_by_weight
+                                ? (row.qty_sold < 1
+                                    ? `${Math.round(row.qty_sold * 1000)} g`
+                                    : `${row.qty_sold.toFixed(3).replace(/\.?0+$/, '')} kg`)
+                                : row.qty_sold}
+                            </span>
+                          ) : "—"}
                         </td>
                         <td className="px-3 py-3 text-right tabular-nums font-semibold">
                           {row.ca > 0 ? formatXAF(row.ca) : <span className="text-muted-foreground">—</span>}
@@ -2422,12 +2595,12 @@ function RentabiliteTab() {
                           {row.avg_unit_cost !== null ? (
                             <div>
                               <div className="font-medium">{row.qty_sold > 0 ? formatXAF(row.total_cost) : "—"}</div>
-                              <div className="text-xs text-muted-foreground">{formatXAF(row.avg_unit_cost)}/u</div>
+                              <div className="text-xs text-muted-foreground">{formatXAF(row.avg_unit_cost)}/{row.sold_by_weight ? "kg" : "u"}</div>
                             </div>
                           ) : (
                             <div>
                               <div className="text-xs text-amber-600 dark:text-amber-400 font-medium">Sans entrée</div>
-                              <div className="text-xs text-muted-foreground">Vente : {formatXAF(row.sale_price)}</div>
+                              <div className="text-xs text-muted-foreground">Vente : {formatXAF(row.sale_price)}{row.sold_by_weight ? "/kg" : ""}</div>
                             </div>
                           )}
                         </td>

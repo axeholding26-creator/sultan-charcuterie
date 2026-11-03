@@ -87,6 +87,7 @@ export const CreateSaleSchema = z.object({
   discount: z.number().nonnegative().default(0),
   payments: z.array(SalePaymentSchema).min(1, 'Au moins un mode de paiement requis'),
   points_used: z.number().nonnegative().int().default(0),
+  sale_date: z.string().optional(),
 })
 
 export const UpdateSaleItemSchema = z.object({
@@ -95,6 +96,7 @@ export const UpdateSaleItemSchema = z.object({
   quantity: z.number().positive(),
   unit_price: z.number().nonnegative(),
   lot_id: UuidSchema.nullish(),
+  alimentation_product_id: UuidSchema.nullish(),
 })
 
 export const UpdateSaleSchema = z.object({
@@ -215,7 +217,7 @@ export const AlimEntriesQuerySchema = PaginationSchema.merge(DateRangeSchema).ex
 })
 
 export const AlimEntryStatsQuerySchema = z.object({
-  period: z.enum(['today', 'week', 'month', 'year']).default('month'),
+  period: z.enum(['today', 'week', 'month', 'year', 'custom']).default('month'),
   from: z.string().optional(),
   to: z.string().optional(),
 })

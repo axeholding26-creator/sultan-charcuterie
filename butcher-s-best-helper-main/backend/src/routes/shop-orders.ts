@@ -3,6 +3,7 @@ import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
 import type { AppContext } from '../types/index.js'
 import { Errors } from '../lib/errors.js'
+import { parseSaleDate } from '../lib/utils.js'
 import { requireAuth } from '../middleware/auth.js'
 
 const CreateOrderSchema = z.object({
@@ -119,11 +120,13 @@ shopOrdersRoutes.delete('/:id', async (c) => {
 // ── POST /shop-orders/:id/checkout ────────────────────────────────────────────
 shopOrdersRoutes.post('/:id/checkout', zValidator('json', z.object({
   payment_method: z.enum(['cash', 'mtn_momo', 'orange_money', 'card', 'transfer']).optional(),
+  sale_date: z.string().optional(),
 })), async (c) => {
   const db = c.get('db')
   const user = c.get('user')
   const orderId = c.req.param('id')
-  const { payment_method } = c.req.valid('json')
+  const { payment_method, sale_date } = c.req.valid('json')
+  const saleDate = parseSaleDate(sale_date)
 
   const [order] = await db`
     SELECT o.*,
@@ -159,10 +162,13 @@ shopOrdersRoutes.post('/:id/checkout', zValidator('json', z.object({
 
   const sale = await db.begin(async (tx) => {
     const [sale] = await tx`
-      INSERT INTO sales (cashier_id, total, discount, payment_method, points_used, points_earned, source)
-      VALUES (${user.id}, ${Number(order.total)}, 0, ${pm}, 0, 0, ${saleSource})
+      INSERT INTO sales (cashier_id, total, discount, payment_method, points_used, points_earned, source, created_at)
+      VALUES (${user.id}, ${Number(order.total)}, 0, ${pm}, 0, 0, ${saleSource}, ${saleDate})
       RETURNING *
     `
+    if (Number(order.total) > 0) {
+      await tx`INSERT INTO sale_payments (sale_id, payment_method, amount) VALUES (${sale.id}, ${pm}, ${Number(order.total)})`
+    }
 
     const saleItems = items.map((item) => ({
       sale_id: sale.id,
@@ -187,7 +193,7 @@ shopOrdersRoutes.post('/:id/checkout', zValidator('json', z.object({
     }
 
     await tx`
-      UPDATE shop_orders SET status = 'paid', payment_method = ${pm}, updated_at = NOW()
+      UPDATE shop_orders SET status = 'paid', payment_method = ${pm}, sale_id = ${sale.id}, updated_at = NOW()
       WHERE id = ${orderId}
     `
     return sale

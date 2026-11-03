@@ -3,6 +3,7 @@ import { zValidator } from '@hono/zod-validator'
 import { z } from 'zod'
 import type { AppContext } from '../types/index.js'
 import { Errors } from '../lib/errors.js'
+import { nowWAT, parseSaleDate } from '../lib/utils.js'
 import { requireAuth } from '../middleware/auth.js'
 import {
   CreateShawarmaEntrySchema,
@@ -84,9 +85,9 @@ shawarmaRoutes.get('/orders', async (c) => {
   const db = c.get('db')
   const fromQ = c.req.query('from')
   const toQ   = c.req.query('to')
-  const date  = c.req.query('date') ?? new Date().toISOString().slice(0, 10)
-  const from  = fromQ ?? `${date}T00:00:00`
-  const to    = toQ   ?? `${date}T23:59:59`
+  const date  = c.req.query('date') ?? nowWAT().slice(0, 10)
+  const from  = fromQ ?? `${date}T00:00:00+01:00`
+  const to    = toQ   ?? `${date}T23:59:59.999+01:00`
 
   const orders = await db`
     SELECT o.*,
@@ -141,23 +142,72 @@ shawarmaRoutes.post('/orders', zValidator('json', CreateOrderSchema), async (c) 
 // ── PUT /shawarma/orders/:id ──────────────────────────────────────────────
 shawarmaRoutes.put('/orders/:id', zValidator('json', UpdateOrderSchema), async (c) => {
   const db = c.get('db')
+  const user = c.get('user')
+  const orderId = c.req.param('id')
   const { status, payment_method } = c.req.valid('json')
-  const updates: Record<string, unknown> = { status }
-  if (payment_method) updates.payment_method = payment_method
-  const [order] = await db`UPDATE shawarma_orders SET ${db(updates)} WHERE id = ${c.req.param('id')} RETURNING *`
-  if (!order) throw Errors.notFound('Commande')
+
+  const [current] = await db`SELECT * FROM shawarma_orders WHERE id = ${orderId}`
+  if (!current) throw Errors.notFound('Commande')
+
+  const order = await db.begin(async (tx) => {
+    const updates: Record<string, unknown> = { status }
+    if (payment_method) updates.payment_method = payment_method
+    const [order] = await tx`UPDATE shawarma_orders SET ${tx(updates)} WHERE id = ${orderId} RETURNING *`
+
+    // Commande déjà encaissée : la vente (lue par la clôture de caisse) doit suivre
+    const pmChanged = payment_method && payment_method !== current.payment_method
+    if (current.status === 'delivered' && pmChanged) {
+      const saleId = await findOrderSale(tx, current)
+      if (saleId) {
+        const [sale] = await tx`SELECT total, payment_method FROM sales WHERE id = ${saleId}`
+        await tx`UPDATE sales SET payment_method = ${payment_method}, modified_count = modified_count + 1 WHERE id = ${saleId}`
+        await tx`DELETE FROM sale_payments WHERE sale_id = ${saleId}`
+        await tx`INSERT INTO sale_payments (sale_id, payment_method, amount) VALUES (${saleId}, ${payment_method}, ${Number(sale.total)})`
+        await tx`
+          INSERT INTO sale_modifications
+            (sale_id, modified_by, reason, old_total, new_total, old_payment_method, new_payment_method, old_items, new_items)
+          VALUES (
+            ${saleId}, ${user.id}, ${'Changement mode de paiement — commande shawarma #' + current.order_number},
+            ${Number(sale.total)}, ${Number(sale.total)}, ${String(sale.payment_method)}, ${payment_method},
+            ${tx.json([])}, ${tx.json([])}
+          )
+        `
+      }
+    }
+    return order
+  })
   return c.json(order)
 })
+
+// Vente liée à une commande shawarma encaissée. Les commandes encaissées avant
+// l'ajout de sale_id sont retrouvées par montant + mode + date la plus proche, puis liées.
+async function findOrderSale(tx: any, order: any): Promise<string | null> {
+  if (order.sale_id) return order.sale_id as string
+  const [match] = await tx`
+    SELECT s.id FROM sales s
+    WHERE s.source = 'shawarma'
+      AND s.total = ${Number(order.total)}
+      AND s.payment_method = ${order.payment_method}
+      AND s.created_at BETWEEN ${order.created_at}::timestamptz - INTERVAL '2 days' AND ${order.created_at}::timestamptz + INTERVAL '2 days'
+      AND NOT EXISTS (SELECT 1 FROM shawarma_orders o WHERE o.sale_id = s.id)
+    ORDER BY ABS(EXTRACT(EPOCH FROM (s.created_at - ${order.created_at}::timestamptz)))
+    LIMIT 1
+  `
+  if (!match) return null
+  await tx`UPDATE shawarma_orders SET sale_id = ${match.id} WHERE id = ${order.id}`
+  return match.id as string
+}
 
 // ── POST /shawarma/orders/:id/checkout ───────────────────────────────────
 // Encaisse la commande : crée un vrai sale + déstock les produits liés
 shawarmaRoutes.post('/orders/:id/checkout', zValidator('json', z.object({
   payment_method: z.enum(['cash', 'mtn_momo', 'orange_money']).optional(),
+  sale_date: z.string().optional(),
 })), async (c) => {
   const db = c.get('db')
   const user = c.get('user')
   const orderId = c.req.param('id')
-  const { payment_method } = c.req.valid('json')
+  const { payment_method, sale_date } = c.req.valid('json')
 
   const [order] = await db`
     SELECT o.*,
@@ -187,12 +237,19 @@ shawarmaRoutes.post('/orders/:id/checkout', zValidator('json', z.object({
     : []
   const productMap = new Map((menuLinks as any[]).map((m) => [m.id, m.product_id]))
 
+  const saleDate = parseSaleDate(sale_date)
   const sale = await db.begin(async (tx) => {
     // Créer la vente dans la table principale (source = 'shawarma' pour la séparation en traçabilité)
     const [sale] = await tx`
-      INSERT INTO sales (cashier_id, total, discount, payment_method, points_used, points_earned, source)
-      VALUES (${user.id}, ${Number(order.total)}, 0, ${pm}, 0, 0, 'shawarma')
+      INSERT INTO sales (cashier_id, total, discount, payment_method, points_used, points_earned, source, created_at)
+      VALUES (${user.id}, ${Number(order.total)}, 0, ${pm}, 0, 0, 'shawarma', ${saleDate})
       RETURNING *
+    `
+
+    // Enregistrer le moyen de paiement (nécessaire pour la clôture de caisse)
+    await tx`
+      INSERT INTO sale_payments (sale_id, payment_method, amount)
+      VALUES (${sale.id}, ${pm}, ${Number(order.total)})
     `
 
     // Créer les sale_items
@@ -218,7 +275,13 @@ shawarmaRoutes.post('/orders/:id/checkout', zValidator('json', z.object({
     }
 
     // Marquer la commande comme livrée
-    await tx`UPDATE shawarma_orders SET status = 'delivered', payment_method = ${pm} WHERE id = ${orderId}`
+    // Saisie différée : la commande prend aussi la date de la vente (historique du stand cohérent)
+    await tx`
+      UPDATE shawarma_orders
+      SET status = 'delivered', payment_method = ${pm}, sale_id = ${sale.id}
+          ${sale_date ? tx`, created_at = ${saleDate}` : tx``}
+      WHERE id = ${orderId}
+    `
 
     return sale
   })

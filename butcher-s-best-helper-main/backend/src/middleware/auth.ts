@@ -30,7 +30,8 @@ export const requireAuth: MiddlewareHandler<AppContext> = async (c, next) => {
   }
 
   c.set('user', user)
-  c.set('db', sql)
+  // Une connexion déjà fournie (tests d'intégration en transaction annulée) est conservée
+  if (!c.get('db')) c.set('db', sql)
   c.set('requestId', crypto.randomUUID())
 
   await next()

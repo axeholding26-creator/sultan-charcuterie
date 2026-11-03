@@ -8,6 +8,7 @@ import { requireAuth, requireRole } from '../middleware/auth.js'
 
 export const investmentsRoutes = new Hono<AppContext>()
 investmentsRoutes.use('*', requireAuth)
+investmentsRoutes.use('*', requireRole('admin'))
 
 // ── GET /investments/summary ───────────────────────────────────────────────
 investmentsRoutes.get('/summary', async (c) => {

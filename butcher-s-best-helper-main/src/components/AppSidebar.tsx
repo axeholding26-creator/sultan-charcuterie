@@ -49,9 +49,9 @@ const nav: { section: string; items: { to: string; label: string; icon: typeof L
     { to: "/alimentation",   label: "Alimentation",      icon: ShoppingBag,     roles: ["admin", "manager", "employee"] },
   ]},
   { section: "Finance & RH", items: [
-    { to: "/investments", label: "Investissements", icon: BadgeDollarSign, roles: ["admin", "manager"] },
+    { to: "/investments", label: "Investissements", icon: BadgeDollarSign, roles: ["admin"] },
     { to: "/operating-expenses", label: "Charges d'exploitation", icon: Zap, roles: ["admin", "manager", "employee"] },
-    { to: "/hr", label: "Ressources Humaines", icon: UsersRound, roles: ["admin", "manager"] },
+    { to: "/hr", label: "Ressources Humaines", icon: UsersRound, roles: ["admin"] },
   ]},
   { section: "Configuration", items: [
     { to: "/settings", label: "Paramètres", icon: Settings, roles: ["admin"] },

@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card } from "@/components/ui/card";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Trash2, Plus, Receipt, Search, Percent, Lock, UserPlus, X, Star, Printer, UtensilsCrossed, ShoppingCart, ClipboardList, AlertTriangle, History, Pencil, Clock } from "lucide-react";
+import { Trash2, Plus, Receipt, Search, Percent, Lock, UserPlus, X, Star, Printer, UtensilsCrossed, ShoppingCart, ClipboardList, AlertTriangle, History, Pencil, Clock, CalendarClock, Zap } from "lucide-react";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
@@ -41,8 +41,11 @@ function SalesPage() {
   const [submitting, setSubmitting] = useState(false);
   const [globalDiscount, setGlobalDiscount] = useState(0);
   const [closing, setClosing] = useState(false);
+  const [saleDate, setSaleDate] = useState("");
+  const yesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+  const getSaleDateISO = () => saleDate ? `${saleDate}T11:00:00.000Z` : undefined;
   type ZReportSection = { count: number; total: number; byMethod: Record<string, { count: number; total: number }> };
-  const [zReport, setZReport] = useState<null | { count: number; total: number; pos: ZReportSection; shawarma: ZReportSection; alimentation: ZReportSection; from: Date }>(null);
+  const [zReport, setZReport] = useState<null | { count: number; total: number; pos: ZReportSection; shawarma: ZReportSection; alimentation: ZReportSection; from: Date; day: string }>(null);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [customerSearch, setCustomerSearch] = useState("");
   const [customer, setCustomer] = useState<Customer | null>(null);
@@ -270,6 +273,7 @@ const onSearchKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
         discount: globalDiscountAmount,
         payments,
         points_used: pointsToUse,
+        ...(getSaleDateISO() ? { sale_date: getSaleDateISO() } : {}),
       }) as { sale: { id: string; points_earned: number; created_at: string }; receipt: Record<string, unknown> };
 
       toast.success(`Vente enregistrée — ${formatXAF(total)}`);
@@ -312,7 +316,7 @@ const onSearchKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
   const encaisserShawarma = async (order: ShawarmaOrder) => {
     const pm = shawarmaPayments[order.id] ?? order.payment_method;
     try {
-      await api.shawarma.checkout(order.id, pm);
+      await api.shawarma.checkout(order.id, pm, getSaleDateISO());
       toast.success(`Commande #${order.order_number} encaissée — ${formatXAF(Number(order.total))}`);
       if (autoPrint) {
         const items = (order.items ?? []).map((i) => ({
@@ -346,7 +350,7 @@ const onSearchKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
   const encaisserShopOrder = async (order: ShopOrder) => {
     const pm = shopPayments[order.id] ?? order.payment_method;
     try {
-      await api.shopOrders.checkout(order.id, pm);
+      await api.shopOrders.checkout(order.id, pm, getSaleDateISO());
       toast.success(`Commande #${order.order_number} encaissée — ${formatXAF(Number(order.total))}`);
       if (autoPrint) {
         const items = (order.items ?? []).map((i) => ({
@@ -377,65 +381,18 @@ const onSearchKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
     } catch (e) { toast.error(e instanceof Error ? e.message : "Erreur"); }
   };
 
-  const closeRegister = async () => {
+  // Jour courant en heure Cameroun (WAT = UTC+1), indépendamment du fuseau du PC
+  const todayWAT = () => new Date(Date.now() + 3600000).toISOString().slice(0, 10);
+
+  // Clôture d'une journée (aujourd'hui par défaut, ou le jour saisi en mode différé)
+  const closeRegister = async (day?: string) => {
+    const date = day ?? (saleDate || todayWAT());
     setClosing(true);
-    // Minuit heure Cameroun (WAT = UTC+1)
-    const from = new Date();
-    from.setHours(0, 0, 0, 0);
-    // Ajuste pour UTC+1 si le navigateur n'est pas en WAT
-    const fromIso = from.toISOString();
     try {
-      // Charger toutes les pages (sans limite à 200)
-      const PAGE_SIZE = 1000;
-      let all: { total: number; payment_method: string; source: string; flagged?: boolean }[] = [];
-      let page = 1;
-      while (true) {
-        const res = await api.sales.list({ from: fromIso, limit: PAGE_SIZE, page }) as { data: { total: number; payment_method: string; source: string; flagged?: boolean }[]; meta: { pages: number } };
-        const batch = (res.data ?? []).filter((r) => !r.flagged);
-        all = all.concat(batch);
-        if (page >= (res.meta?.pages ?? 1)) break;
-        page++;
-      }
-
-      // Récupérer la décomposition réelle des paiements (sale_payments) pour décomposer les 'mixte'
-      type PayRow = { payment_method: string; total: number; source: string };
-      const payRes = await (api.reports as any).salesPaymentBreakdown({ from: fromIso }) as PayRow[] | null;
-      const payBreakdown: Record<string, Record<string, { count: number; total: number }>> = {};
-      if (payRes) {
-        for (const r of payRes) {
-          const src = r.source === "pos" ? "pos" : r.source;
-          if (!payBreakdown[src]) payBreakdown[src] = {};
-          const m = r.payment_method ?? "cash";
-          payBreakdown[src][m] = payBreakdown[src][m] ?? { count: 0, total: 0 };
-          payBreakdown[src][m].total += Number(r.total);
-          payBreakdown[src][m].count += 1;
-        }
-      }
-
-      const buildSection = (items: { total: number; payment_method: string }[], src: string) => {
-        // Priorité : décomposition via sale_payments si disponible
-        const byMethod: Record<string, { count: number; total: number }> = payBreakdown[src]
-          ? { ...payBreakdown[src] }
-          : {};
-        if (Object.keys(byMethod).length === 0) {
-          for (const r of items) {
-            const m = r.payment_method ?? "cash";
-            byMethod[m] = byMethod[m] ?? { count: 0, total: 0 };
-            byMethod[m].count += 1;
-            byMethod[m].total += Number(r.total);
-          }
-        }
-        return { count: items.length, total: items.reduce((s, r) => s + Number(r.total), 0), byMethod };
-      };
-
-      const posRows  = all.filter(r => r.source === "pos");
-      const swRows   = all.filter(r => r.source === "shawarma");
-      const alimRows = all.filter(r => r.source === "alimentation");
-      const pos          = buildSection(posRows,  "pos");
-      const shawarma     = buildSection(swRows,   "shawarma");
-      const alimentation = buildSection(alimRows, "alimentation");
-
-      setZReport({ count: all.length, total: pos.total + shawarma.total + alimentation.total, pos, shawarma, alimentation, from });
+      type ZSection = { count: number; total: number; byMethod: Record<string, { count: number; total: number }> };
+      type ZRes = { count: number; total: number; pos: ZSection; shawarma: ZSection; alimentation: ZSection };
+      const z = await api.reports.zReport({ from: `${date}T00:00:00+01:00`, to: `${date}T23:59:59.999+01:00` }) as ZRes;
+      setZReport({ count: z.count, total: z.total, pos: z.pos, shawarma: z.shawarma, alimentation: z.alimentation, from: new Date(`${date}T12:00:00+01:00`), day: date });
     } catch (e) { toast.error(e instanceof Error ? e.message : "Erreur"); }
     setClosing(false);
   };
@@ -721,11 +678,42 @@ const onSearchKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
   className="pl-9"
 />
             </div>
-            <Button variant="outline" onClick={closeRegister} disabled={closing} className="shrink-0">
+            <Button
+              variant={saleDate ? "default" : "outline"}
+              onClick={() => setSaleDate(s => s ? "" : yesterday)}
+              className={`shrink-0${saleDate ? " bg-amber-500 hover:bg-amber-600 border-amber-500 text-white" : ""}`}
+            >
+              <CalendarClock className="h-4 w-4 sm:mr-2" />
+              <span className="hidden sm:inline">Mode J-1</span>
+            </Button>
+            <Button variant="outline" onClick={() => closeRegister()} disabled={closing} className="shrink-0">
               <Lock className="h-4 w-4 sm:mr-2" />
               <span className="hidden sm:inline">Clôture de caisse</span>
             </Button>
           </div>
+
+          {/* ── Bannière Mode Saisie Différée ── */}
+          {saleDate && (
+            <div className="flex items-center gap-3 rounded-xl border border-amber-400/60 bg-amber-50 dark:bg-amber-950/40 px-4 py-3">
+              <Zap className="h-5 w-5 text-amber-500 flex-shrink-0 animate-pulse" />
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-semibold text-amber-800 dark:text-amber-300">Mode saisie différée</p>
+                <p className="text-xs text-amber-600 dark:text-amber-400">Les ventes seront enregistrées à la date ci-dessous</p>
+              </div>
+              <input
+                type="date"
+                value={saleDate}
+                max={yesterday}
+                onChange={(e) => setSaleDate(e.target.value)}
+                className="rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-amber-900/40 px-3 py-1.5 text-sm font-medium text-amber-900 dark:text-amber-200 focus:outline-none focus:ring-2 focus:ring-amber-400"
+              />
+              <Button variant="ghost" size="sm" onClick={() => setSaleDate("")} className="text-amber-600 hover:text-amber-900 hover:bg-amber-100 dark:hover:bg-amber-900/60 shrink-0 h-8 px-3 gap-1.5">
+                <X className="h-3.5 w-3.5" />
+                <span className="text-xs">Désactiver</span>
+              </Button>
+            </div>
+          )}
+
           {/* Commandes Shawarma en attente */}
           {shawarmaOrders.length > 0 && (
             <div className="rounded-xl border border-orange-400/40 bg-orange-500/5 p-3 space-y-2">
@@ -1022,6 +1010,21 @@ const onSearchKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
             <DialogTitle>Clôture de caisse — {zReport?.from.toLocaleDateString("fr-FR")}</DialogTitle>
           </DialogHeader>
           {zReport && (
+            <div className="flex items-center gap-2 text-sm">
+              <Label className="text-xs text-muted-foreground shrink-0">Journée</Label>
+              <input
+                type="date"
+                value={zReport.day}
+                max={todayWAT()}
+                onChange={(e) => e.target.value && void closeRegister(e.target.value)}
+                className="rounded-md border border-border bg-background px-2 py-1 text-sm"
+              />
+              {zReport.day !== todayWAT() && (
+                <span className="text-xs text-amber-600 dark:text-amber-400">Clôture d'un jour passé — pas de déconnexion</span>
+              )}
+            </div>
+          )}
+          {zReport && (
             <div className="space-y-4">
               <div className="grid grid-cols-2 gap-3">
                 <div className="rounded-lg border border-border p-3">
@@ -1121,15 +1124,23 @@ const onSearchKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
                     printRows.push({ label: paymentLabel(m), count: v.count, total: v.total });
                   }
                 }
-                await printZReport({
-                  shop: { shop_name: settings.shop_name, phone: settings.phone, whatsapp: settings.whatsapp, address: settings.address },
-                  date: new Date(),
-                  cashier: user?.full_name ?? null,
-                  count: zReport.count,
-                  total: zReport.total,
-                  rows: printRows,
-                });
-                setTimeout(() => signOut(), 2500);
+                try {
+                  // Résolu une fois l'impression terminée : on ne déconnecte jamais avant
+                  await printZReport({
+                    shop: { shop_name: settings.shop_name, phone: settings.phone, whatsapp: settings.whatsapp, address: settings.address },
+                    date: zReport.day === todayWAT() ? new Date() : zReport.from,
+                    cashier: user?.full_name ?? null,
+                    count: zReport.count,
+                    total: zReport.total,
+                    rows: printRows,
+                  });
+                } catch (e) {
+                  toast.error("Impression du ticket Z impossible — la caisse n'a pas été clôturée");
+                  setPrintingZ(false);
+                  return;
+                }
+                if (zReport.day === todayWAT()) setTimeout(() => signOut(), 500);
+                else { setPrintingZ(false); setZReport(null); }
               }}
             >
               {printingZ ? "Impression…" : "Imprimer et clôturer"}
@@ -1377,7 +1388,7 @@ function SaleEditDialog({ sale, onDone, paymentLabel }: { sale: HistoriqueSale; 
     (sale.sale_items ?? []).map((i) => ({ product_id: i.product_id, product_name: i.product_name, quantity: Number(i.quantity), unit_price: Number(i.unit_price) }))
   );
   const [discount, setDiscount] = useState(Number(sale.discount ?? 0));
-  const [paymentMethod, setPaymentMethod] = useState(sale.payment_method === 'mixte' ? 'cash' : sale.payment_method);
+  const [paymentMethod, setPaymentMethod] = useState(sale.payment_method);
   const [reason, setReason] = useState('');
   const [saving, setSaving] = useState(false);
   const [products, setProducts] = useState<Product[]>([]);
@@ -1414,6 +1425,11 @@ function SaleEditDialog({ sale, onDone, paymentLabel }: { sale: HistoriqueSale; 
     { value: "card", label: "Carte", icon: "💳" },
     { value: "transfer", label: "Virement", icon: "🏦" },
   ];
+
+  // Un ticket mixte peut garder sa répartition (ramenée au nouveau total) ou passer en mode unique
+  const pmOptions = sale.payment_method === 'mixte'
+    ? [...PM_OPTIONS, { value: "mixte", label: "Mixte", icon: "🔀" }]
+    : PM_OPTIONS;
 
   const submit = async () => {
     if (!reason.trim()) { toast.error('Motif requis'); return; }
@@ -1506,8 +1522,8 @@ function SaleEditDialog({ sale, onDone, paymentLabel }: { sale: HistoriqueSale; 
         {/* Mode de paiement */}
         <div className="space-y-1.5">
           <Label className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">Mode de paiement</Label>
-          <div className="grid grid-cols-5 gap-1">
-            {PM_OPTIONS.map((pm) => (
+          <div className="grid grid-cols-3 sm:grid-cols-6 gap-1">
+            {pmOptions.map((pm) => (
               <button key={pm.value} onClick={() => setPaymentMethod(pm.value)}
                 className={`rounded-lg py-2 px-1 text-center transition-all ${paymentMethod === pm.value ? "ring-2 ring-primary bg-primary/10 scale-105 shadow" : "bg-secondary/40 border border-border hover:border-primary/50"}`}>
                 <div className="text-base leading-none">{pm.icon}</div>

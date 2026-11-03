@@ -10,7 +10,7 @@ import { Label } from "@/components/ui/label";
 import { Card } from "@/components/ui/card";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { Plus, Minus, Pencil, Trash2, ShoppingBag, LayoutGrid, UtensilsCrossed, ShoppingCart, LogOut, RefreshCw, ChevronDown, BarChart2, CalendarRange, Package } from "lucide-react";
+import { Plus, Minus, Pencil, Trash2, ShoppingBag, LayoutGrid, UtensilsCrossed, ShoppingCart, LogOut, RefreshCw, ChevronDown, BarChart2, CalendarRange, Package, CalendarClock, Zap, X } from "lucide-react";
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { toast } from "sonner";
 import { formatXAF } from "@/lib/format";
@@ -67,6 +67,9 @@ function ShawarmaPage() {
   const [submitting, setSubmitting] = useState(false);
   const [cartOpen, setCartOpen] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
+  const [saleDate, setSaleDate] = useState("");
+  const shawYesterday = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+  const getShawSaleDateISO = () => saleDate ? `${saleDate}T11:00:00.000Z` : undefined;
 
   const loadMenu   = async () => { try { setMenu((await api.shawarma.menu() as MenuItem[]) ?? []); } catch { toast.error("Erreur menu"); } };
   const loadOrders = async () => { try { setOrders((await api.shawarma.orders() as ShawarmaOrder[]) ?? []); } catch { toast.error("Erreur commandes"); } };
@@ -136,8 +139,8 @@ function ShawarmaPage() {
         }
       } else if (next === "delivered") {
         // Encaissement direct depuis le stand (sans passer par la caisse)
-        await api.shawarma.checkout(order.id, order.payment_method);
-        toast.success(`Commande #${order.order_number} encaissée ✓`);
+        await api.shawarma.checkout(order.id, order.payment_method, getShawSaleDateISO());
+        toast.success(`Commande #${order.order_number} encaissée ✓${saleDate ? ` — ${saleDate}` : ""}`);
       } else {
         await api.shawarma.updateOrder(order.id, next);
       }
@@ -245,6 +248,16 @@ function ShawarmaPage() {
           </p>
         </div>
         <div className="flex items-center gap-2 shrink-0">
+          <Button
+            variant={saleDate ? "default" : "outline"}
+            size="sm"
+            onClick={() => setSaleDate(s => s ? "" : shawYesterday)}
+            className={`shrink-0${saleDate ? " bg-amber-500 hover:bg-amber-600 border-amber-500 text-white" : ""}`}
+            title="Mode saisie différée (coupure électricité)"
+          >
+            <CalendarClock className="h-4 w-4 sm:mr-2" />
+            <span className="hidden sm:inline">Mode J-1</span>
+          </Button>
           <button
             onClick={() => { void loadOrders(); void loadMenu(); }}
             className="p-2 rounded-lg text-muted-foreground hover:text-foreground hover:bg-secondary transition-colors"
@@ -382,6 +395,32 @@ function ShawarmaPage() {
                 <p className="text-3xl font-extrabold">{history.filter((o) => o.status === "delivered").length}</p>
               </div>
             </div>
+
+            {/* Bannière mode saisie différée */}
+            {saleDate && (
+              <div className="flex items-center gap-3 rounded-xl border border-amber-400/60 bg-amber-50 dark:bg-amber-950/40 px-4 py-3">
+                <Zap className="h-5 w-5 text-amber-500 flex-shrink-0 animate-pulse" />
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm font-semibold text-amber-800 dark:text-amber-300">Mode saisie différée</p>
+                  <p className="text-xs text-amber-600 dark:text-amber-400">Les encaissements seront enregistrés à la date ci-dessous</p>
+                </div>
+                <input
+                  type="date"
+                  value={saleDate}
+                  max={shawYesterday}
+                  onChange={(e) => setSaleDate(e.target.value)}
+                  className="rounded-lg border border-amber-300 dark:border-amber-700 bg-white dark:bg-amber-900/40 px-3 py-1.5 text-sm font-medium text-amber-900 dark:text-amber-200 focus:outline-none focus:ring-2 focus:ring-amber-400"
+                />
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => setSaleDate("")}
+                  className="text-amber-700 dark:text-amber-300 hover:text-amber-900 hover:bg-amber-100 dark:hover:bg-amber-900/60 gap-1 shrink-0"
+                >
+                  <X className="h-3.5 w-3.5" /><span className="text-xs">Désactiver</span>
+                </Button>
+              </div>
+            )}
 
             {/* Colonnes Kanban — scroll horizontal sur mobile, 3 cols sur desktop */}
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -695,9 +734,9 @@ const PAY_COLORS: Record<string, string> = {
 function histFrom(p: Exclude<HistPeriod, "custom">): { from: string; to: string } {
   const now = new Date();
   const today = now.toISOString().slice(0, 10);
-  if (p === "today") return { from: `${today}T00:00:00`, to: `${today}T23:59:59` };
-  if (p === "week")  return { from: new Date(now.getTime() - 7  * 86400000).toISOString().slice(0, 10) + "T00:00:00", to: `${today}T23:59:59` };
-  return { from: new Date(now.getTime() - 30 * 86400000).toISOString().slice(0, 10) + "T00:00:00", to: `${today}T23:59:59` };
+  if (p === "today") return { from: `${today}T00:00:00+01:00`, to: `${today}T23:59:59+01:00` };
+  if (p === "week")  return { from: new Date(now.getTime() - 7  * 86400000).toISOString().slice(0, 10) + "T00:00:00+01:00", to: `${today}T23:59:59+01:00` };
+  return { from: new Date(now.getTime() - 30 * 86400000).toISOString().slice(0, 10) + "T00:00:00+01:00", to: `${today}T23:59:59+01:00` };
 }
 
 function HistoriqueTab() {

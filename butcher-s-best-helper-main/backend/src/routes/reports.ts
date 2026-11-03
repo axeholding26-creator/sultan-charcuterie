@@ -5,6 +5,7 @@ import { ReportsQuerySchema } from '../schemas/index.js'
 import { Errors } from '../lib/errors.js'
 import { requireAuth } from '../middleware/auth.js'
 import { buildCsv, periodRange } from '../lib/utils.js'
+import { paymentBreakdown } from '../services/payments.js'
 
 export const reportsRoutes = new Hono<AppContext>()
 reportsRoutes.use('*', requireAuth)
@@ -78,21 +79,55 @@ reportsRoutes.get('/sales-payment-breakdown', async (c) => {
   if (toRaw)   filters.push(db`s.created_at <= ${toRaw}`)
   const where = db`WHERE ${filters.reduce((a, b) => db`${a} AND ${b}`)}`
 
-  const rows = await db`
-    SELECT sp.payment_method, s.source,
-      SUM(sp.amount) AS total, COUNT(*)::int AS cnt
-    FROM sale_payments sp
-    JOIN sales s ON s.id = sp.sale_id
-    ${where}
-    GROUP BY sp.payment_method, s.source
-    ORDER BY s.source, sp.payment_method
-  `
-  return c.json(rows.map((r: any) => ({
-    payment_method: r.payment_method,
-    source: r.source,
-    total: Number(r.total),
-    cnt: Number(r.cnt),
-  })))
+  const rows = await paymentBreakdown(db, where)
+  return c.json(rows)
+})
+
+// ── GET /reports/z-report ─────────────────────────────────────────────────
+// Rapport de clôture de caisse en une seule requête agrégée (rapide)
+reportsRoutes.get('/z-report', async (c) => {
+  const db = c.get('db')
+  const fromRaw = c.req.query('from')
+  const toRaw   = c.req.query('to')
+
+  const filters = [db`s.flagged = false`]
+  if (fromRaw) filters.push(db`s.created_at >= ${fromRaw}`)
+  if (toRaw)   filters.push(db`s.created_at <= ${toRaw}`)
+  const where = db`WHERE ${filters.reduce((a, b) => db`${a} AND ${b}`)}`
+
+  // Totaux par source
+  const [totals, byMethod] = await Promise.all([
+    db`
+      SELECT source, COUNT(*)::int AS cnt, SUM(total)::numeric AS total
+      FROM sales s
+      ${where}
+      GROUP BY source
+    `,
+    paymentBreakdown(db, where),
+  ])
+
+  // Grand total
+  const grandTotal = totals.reduce((s: number, r: any) => s + Number(r.total), 0)
+  const grandCount = totals.reduce((s: number, r: any) => s + Number(r.cnt), 0)
+
+  const makeSection = (src: string) => {
+    const t = totals.find((r: any) => r.source === src)
+    const methods: Record<string, { count: number; total: number }> = {}
+    for (const r of byMethod) {
+      if ((r as any).source !== src) continue
+      const m = (r as any).payment_method ?? 'cash'
+      methods[m] = { count: Number((r as any).cnt), total: Number((r as any).total) }
+    }
+    return { count: Number(t?.cnt ?? 0), total: Number(t?.total ?? 0), byMethod: methods }
+  }
+
+  return c.json({
+    count: grandCount,
+    total: grandTotal,
+    pos: makeSection('pos'),
+    shawarma: makeSection('shawarma'),
+    alimentation: makeSection('alimentation'),
+  })
 })
 
 // ── GET /reports/sales ────────────────────────────────────────────────────
@@ -213,8 +248,8 @@ reportsRoutes.get('/profitability', async (c) => {
   const now      = new Date()
   const fromDate = fromRaw ?? new Date(now.getFullYear(), now.getMonth(), 1).toISOString().slice(0, 10)
   const toDate   = toRaw   ?? now.toISOString().slice(0, 10)
-  const fromTs   = `${fromDate}T00:00:00`
-  const toTs     = `${toDate}T23:59:59`
+  const fromTs   = `${fromDate}T00:00:00+01:00`
+  const toTs     = `${toDate}T23:59:59.999+01:00`
 
   const [salesRows, flaggedRows, expensePaidRows, expenseAllRows, allExpenseRows, lotCostRows, paymentRows, shawarmaEntryRows] = await Promise.all([
     // CA — tickets NON signalés uniquement
@@ -263,14 +298,7 @@ reportsRoutes.get('/profitability', async (c) => {
         AND purchase_price_per_kg > 0 AND carcass_weight > 0
     `,
     // Décomposition réelle des encaissements par mode de paiement (via sale_payments)
-    db`
-      SELECT sp.payment_method, COALESCE(SUM(sp.amount), 0) AS total, COUNT(*)::int AS cnt
-      FROM sale_payments sp
-      JOIN sales s ON s.id = sp.sale_id
-      WHERE s.created_at >= ${fromTs} AND s.created_at <= ${toTs}
-        AND s.flagged = false
-      GROUP BY sp.payment_method
-    `,
+    paymentBreakdown(db, db`WHERE s.created_at >= ${fromTs} AND s.created_at <= ${toTs} AND s.flagged = false`),
     // Coûts d'achats ingrédients shawarma
     db`
       SELECT COALESCE(SUM(total_cost), 0) AS total
@@ -314,10 +342,10 @@ reportsRoutes.get('/profitability', async (c) => {
   // Répartition réelle des encaissements (depuis sale_payments)
   const encaissements: Record<string, { total: number; cnt: number }> = {}
   for (const row of paymentRows) {
-    encaissements[(row as any).payment_method] = {
-      total: Number((row as any).total),
-      cnt:   Number((row as any).cnt),
-    }
+    const e = encaissements[row.payment_method] ?? { total: 0, cnt: 0 }
+    e.total += row.total
+    e.cnt   += row.cnt
+    encaissements[row.payment_method] = e
   }
   const totalEncaisse = Object.values(encaissements).reduce((s, v) => s + v.total, 0)
 
