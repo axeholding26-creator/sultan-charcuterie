@@ -18,6 +18,7 @@ import { alimentationRoutes } from '../src/routes/alimentation.js'
 import { salesRoutes } from '../src/routes/sales.js'
 import { shawarmaRoutes } from '../src/routes/shawarma.js'
 import { reportsRoutes } from '../src/routes/reports.js'
+import { shopOrdersRoutes } from '../src/routes/shop-orders.js'
 
 // ── Unitaires ───────────────────────────────────────────────────────────────
 
@@ -83,6 +84,7 @@ before(async () => {
   app.route('/sales', salesRoutes)
   app.route('/shawarma', shawarmaRoutes)
   app.route('/reports', reportsRoutes)
+  app.route('/shop-orders', shopOrdersRoutes)
   app.onError((err, c) => c.json({ error: err.message }, isApiError(err) ? (err.status as 400) : 500))
 })
 
@@ -267,4 +269,47 @@ test('stock alimentation : suppression d\'une entrée déjà vendue refusée', a
   })
   assert.equal(upd.status, 200, JSON.stringify(upd.json))
   assert.equal(await stockOf(p.id), 10)
+})
+
+test('shawarma : commande saisie la veille → encaissée au stand à la date de la veille', async () => {
+  const [menu] = await tx`SELECT id FROM shawarma_menu WHERE product_id IS NULL LIMIT 1`
+  const [m] = menu ? [menu] : await tx`INSERT INTO shawarma_menu (name, price) VALUES ('TEST menu', 1500) RETURNING id`
+  const veille = '2026-01-14T11:00:00.000Z'
+  const order = await call('POST', '/shawarma/orders', {
+    items: [{ menu_item_id: m.id, name: 'TEST Shawarma veille', quantity: 2, unit_price: 1500 }],
+    payment_method: 'cash', sale_date: veille,
+  })
+  assert.equal(order.status, 201, JSON.stringify(order.json))
+  // Encaissement sans date : la date saisie avec la commande est reprise
+  const co = await call('POST', `/shawarma/orders/${order.json.id}/checkout`, {})
+  assert.equal(co.status, 200, JSON.stringify(co.json))
+  const [s] = await tx`SELECT created_at, total FROM sales WHERE id = ${co.json.sale_id}`
+  assert.equal(new Date(s.created_at).toISOString(), veille)
+  const [o] = await tx`SELECT created_at FROM shawarma_orders WHERE id = ${order.json.id}`
+  assert.equal(new Date(o.created_at).toISOString(), veille, 'historique du stand au bon jour')
+})
+
+test('shawarma : commande de la veille envoyée à la caisse → encaissée à la date de la veille', async () => {
+  const veille = '2026-01-14T11:00:00.000Z'
+  const so = await call('POST', '/shop-orders', {
+    note: '🥙 Shawarma #99', payment_method: 'orange_money', sale_date: veille,
+    items: [{ product_name: 'TEST Shawarma', unit: 'pcs', quantity: 1, unit_price: 1500 }],
+  })
+  assert.equal(so.status, 201, JSON.stringify(so.json))
+  const co = await call('POST', `/shop-orders/${so.json.id}/checkout`, {})
+  assert.equal(co.status, 200, JSON.stringify(co.json))
+  const [s] = await tx`SELECT created_at, source, payment_method FROM sales WHERE id = ${co.json.sale_id}`
+  assert.equal(new Date(s.created_at).toISOString(), veille)
+  assert.equal(s.source, 'shawarma')
+  const sp = await tx`SELECT payment_method, amount FROM sale_payments WHERE sale_id = ${co.json.sale_id}`
+  assert.deepEqual(sp.map((r: any) => [r.payment_method, Number(r.amount)]), [['orange_money', 1500]])
+})
+
+test('commande : date de vente dans le futur refusée', async () => {
+  const [m] = await tx`SELECT id FROM shawarma_menu LIMIT 1`
+  const res = await call('POST', '/shawarma/orders', {
+    items: [{ menu_item_id: m.id, name: 'TEST futur', quantity: 1, unit_price: 1000 }],
+    sale_date: new Date(Date.now() + 3 * 86400000).toISOString(),
+  })
+  assert.equal(res.status, 400)
 })

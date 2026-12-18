@@ -23,9 +23,9 @@ type RecentSale = { id: string; total: number; payment_method: string; created_a
 type Customer = { id: string; full_name: string; phone: string | null; whatsapp: string | null; loyalty_points: number };
 type ShopSettings = { loyalty_unit_amount: number; loyalty_points_per_unit: number; loyalty_point_value: number; shop_name: string; phone: string | null; whatsapp: string | null; address: string | null };
 type ShawarmaOrderItem = { id: string; name: string; quantity: number; unit_price: number; subtotal: number };
-type ShawarmaOrder = { id: string; order_number: number; customer_name: string | null; total: number; payment_method: string; status: string; created_at: string; items: ShawarmaOrderItem[] };
+type ShawarmaOrder = { id: string; order_number: number; customer_name: string | null; total: number; payment_method: string; status: string; created_at: string; sale_date?: string | null; items: ShawarmaOrderItem[] };
 type ShopOrderItem = { product_name: string; unit: string; quantity: number; unit_price: number; subtotal: number };
-type ShopOrder = { id: string; order_number: number; customer_name: string | null; note: string | null; total: number; payment_method: string; status: string; created_at: string; items: ShopOrderItem[] };
+type ShopOrder = { id: string; order_number: number; customer_name: string | null; note: string | null; total: number; payment_method: string; status: string; created_at: string; sale_date?: string | null; items: ShopOrderItem[] };
 type HistoriqueSale = { id: string; total: number; discount: number; payment_method: string; source?: string; created_at: string; flag_reason: string | null; cashier_name: string | null; modified_count: number; customers: { id: string; full_name: string; phone: string | null } | null; sale_items: Array<{ id: string; product_id: string | null; product_name: string; quantity: number; unit_price: number; subtotal: number }> };
 type SaleModification = { id: string; modified_at: string; modifier_name: string | null; reason: string; old_total: number; new_total: number; old_payment_method: string | null; new_payment_method: string | null; old_items: unknown; new_items: unknown };
 
@@ -726,6 +726,7 @@ const onSearchKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
                   <div key={order.id} className="rounded-lg bg-background border border-orange-300/40 p-3 space-y-2">
                     <div className="flex items-center justify-between">
                       <span className="font-black text-lg text-orange-600">#{order.order_number}</span>
+                      {order.sale_date && <DeferredBadge date={order.sale_date} />}
                       {order.customer_name && <span className="text-xs font-medium truncate max-w-[120px]">{order.customer_name}</span>}
                     </div>
                     <div className="space-y-0.5">
@@ -770,6 +771,7 @@ const onSearchKey = (e: React.KeyboardEvent<HTMLInputElement>) => {
                   <div key={order.id} className="rounded-lg bg-background border border-blue-300/40 p-3 space-y-2">
                     <div className="flex items-center justify-between">
                       <span className="font-black text-lg text-blue-600">#{order.order_number}</span>
+                      {order.sale_date && <DeferredBadge date={order.sale_date} />}
                       {order.customer_name && <span className="text-xs font-medium truncate max-w-[120px]">{order.customer_name}</span>}
                     </div>
                     <div className="space-y-0.5">
@@ -1618,5 +1620,14 @@ function ModificationsDialog({ saleId, onClose, paymentLabel }: { saleId: string
         <Button variant="outline" onClick={onClose}>Fermer</Button>
       </DialogFooter>
     </DialogContent>
+  );
+}
+
+// Commande saisie après coup (coupure de courant) : encaissée à cette date
+function DeferredBadge({ date }: { date: string }) {
+  return (
+    <span title="Saisie différée : encaissée à cette date" className="inline-flex items-center gap-1 text-[11px] font-bold rounded-full px-2 py-0.5 bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-700">
+      <CalendarClock className="h-3 w-3" />{new Date(date).toLocaleDateString("fr-FR")}
+    </span>
   );
 }

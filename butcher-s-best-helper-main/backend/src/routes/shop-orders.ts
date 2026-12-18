@@ -12,6 +12,7 @@ const CreateOrderSchema = z.object({
   customer_id: z.string().uuid().nullish(),
   note: z.string().optional(),
   payment_method: z.enum(['cash', 'mtn_momo', 'orange_money', 'card', 'transfer']).default('cash'),
+  sale_date: z.string().optional(),
   items: z.array(z.object({
     product_id: z.string().uuid().nullish(),
     product_name: z.string().min(1),
@@ -90,8 +91,9 @@ shopOrdersRoutes.post('/', zValidator('json', CreateOrderSchema), async (c) => {
   `
 
   const [order] = await db`
-    INSERT INTO shop_orders (order_number, customer_name, customer_phone, customer_id, note, total, payment_method, created_by)
-    VALUES (${next_num}, ${customerName}, ${body.customer_phone ?? null}, ${customerId}, ${body.note ?? null}, ${total}, ${body.payment_method}, ${user.id})
+    INSERT INTO shop_orders (order_number, customer_name, customer_phone, customer_id, note, total, payment_method, created_by, sale_date)
+    VALUES (${next_num}, ${customerName}, ${body.customer_phone ?? null}, ${customerId}, ${body.note ?? null}, ${total}, ${body.payment_method}, ${user.id},
+            ${body.sale_date ? parseSaleDate(body.sale_date) : null})
     RETURNING *
   `
 
@@ -126,7 +128,6 @@ shopOrdersRoutes.post('/:id/checkout', zValidator('json', z.object({
   const user = c.get('user')
   const orderId = c.req.param('id')
   const { payment_method, sale_date } = c.req.valid('json')
-  const saleDate = parseSaleDate(sale_date)
 
   const [order] = await db`
     SELECT o.*,
@@ -148,6 +149,8 @@ shopOrdersRoutes.post('/:id/checkout', zValidator('json', z.object({
   if (order.status === 'cancelled') throw Errors.badRequest('Commande annulée')
 
   const pm = payment_method ?? (order.payment_method as string)
+  // Date choisie à l'encaissement, sinon celle saisie avec la commande (coupure de courant)
+  const saleDate = parseSaleDate(sale_date ?? (order.sale_date ? new Date(order.sale_date as string).toISOString() : undefined))
   const items = order.items as Array<{
     product_id: string | null
     product_name: string

@@ -33,6 +33,7 @@ const CreateOrderSchema = z.object({
   })).min(1),
   payment_method: z.enum(['cash', 'mtn_momo', 'orange_money']).default('cash'),
   note: z.string().optional(),
+  sale_date: z.string().optional(),
 })
 
 const UpdateOrderSchema = z.object({
@@ -113,6 +114,8 @@ shawarmaRoutes.post('/orders', zValidator('json', CreateOrderSchema), async (c) 
   const body = c.req.valid('json')
 
   const total = body.items.reduce((s, i) => s + i.quantity * i.unit_price, 0)
+  // Saisie différée : la date est mémorisée et reprise à l'encaissement (stand ou caisse)
+  const saleDate = body.sale_date ? parseSaleDate(body.sale_date) : null
 
   const [{ next_num }] = await db`
     SELECT COALESCE(MAX(order_number), 0) + 1 AS next_num
@@ -121,8 +124,8 @@ shawarmaRoutes.post('/orders', zValidator('json', CreateOrderSchema), async (c) 
   `
 
   const [order] = await db`
-    INSERT INTO shawarma_orders (order_number, customer_name, total, payment_method, note, created_by)
-    VALUES (${next_num}, ${body.customer_name ?? null}, ${total}, ${body.payment_method}, ${body.note ?? null}, ${user.id})
+    INSERT INTO shawarma_orders (order_number, customer_name, total, payment_method, note, created_by, sale_date)
+    VALUES (${next_num}, ${body.customer_name ?? null}, ${total}, ${body.payment_method}, ${body.note ?? null}, ${user.id}, ${saleDate})
     RETURNING *
   `
 
@@ -237,7 +240,9 @@ shawarmaRoutes.post('/orders/:id/checkout', zValidator('json', z.object({
     : []
   const productMap = new Map((menuLinks as any[]).map((m) => [m.id, m.product_id]))
 
-  const saleDate = parseSaleDate(sale_date)
+  // Date choisie à l'encaissement, sinon celle saisie avec la commande
+  const effectiveDate = sale_date ?? (order.sale_date ? new Date(order.sale_date as string).toISOString() : undefined)
+  const saleDate = parseSaleDate(effectiveDate)
   const sale = await db.begin(async (tx) => {
     // Créer la vente dans la table principale (source = 'shawarma' pour la séparation en traçabilité)
     const [sale] = await tx`
@@ -279,7 +284,7 @@ shawarmaRoutes.post('/orders/:id/checkout', zValidator('json', z.object({
     await tx`
       UPDATE shawarma_orders
       SET status = 'delivered', payment_method = ${pm}, sale_id = ${sale.id}
-          ${sale_date ? tx`, created_at = ${saleDate}` : tx``}
+          ${effectiveDate ? tx`, created_at = ${saleDate}` : tx``}
       WHERE id = ${orderId}
     `
 

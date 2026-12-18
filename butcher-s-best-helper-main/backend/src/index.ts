@@ -230,6 +230,9 @@ async function runMigrations() {
       .catch((e: Error) => console.warn(`[Migration] ${table}.sale_id:`, e.message))
     await sql`CREATE INDEX IF NOT EXISTS ${sql(`idx_${table}_sale_id`)} ON ${sql(table)}(sale_id)`
       .catch((e: Error) => console.warn(`[Migration] idx_${table}_sale_id:`, e.message))
+    // Date de vente d'une commande saisie après coup (coupure de courant) : reprise à l'encaissement
+    await sql`ALTER TABLE ${sql(table)} ADD COLUMN IF NOT EXISTS sale_date TIMESTAMPTZ`
+      .catch((e: Error) => console.warn(`[Migration] ${table}.sale_date:`, e.message))
   }
 
   // ── Stock alimentation : suivi par produit, conditionnements, mouvements ──

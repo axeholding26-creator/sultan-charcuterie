@@ -21,7 +21,7 @@ export const Route = createFileRoute("/shawarma-stand")({ component: ShawarmaPag
 type MenuItem  = { id: string; name: string; description: string | null; category: string; price: number; available: boolean; product_id: string | null; product_name: string | null };
 type CartItem  = { menu_item_id: string; name: string; quantity: number; unit_price: number };
 type OrderItem = { id: string; name: string; quantity: number; unit_price: number; subtotal: number };
-type ShawarmaOrder = { id: string; order_number: number; customer_name: string | null; total: number; payment_method: string; status: string; note: string | null; created_at: string; items: OrderItem[] };
+type ShawarmaOrder = { id: string; order_number: number; customer_name: string | null; total: number; payment_method: string; status: string; note: string | null; created_at: string; sale_date?: string | null; items: OrderItem[] };
 
 const CAT_LABELS: Record<string, string> = { shawarma: "Shawarma", assiette: "Assiettes", boisson: "Boissons", autre: "Autres" };
 const CAT_STYLES: Record<string, string> = {
@@ -104,8 +104,11 @@ function ShawarmaPage() {
     if (!cart.length) { toast.error("Panier vide"); return; }
     setSubmitting(true);
     try {
-      const res = await api.shawarma.createOrder({ customer_name: customerName || undefined, items: cart, payment_method: payment }) as ShawarmaOrder;
-      toast.success(`Commande #${res.order_number} enregistrée !`);
+      const res = await api.shawarma.createOrder({
+        customer_name: customerName || undefined, items: cart, payment_method: payment,
+        ...(getShawSaleDateISO() ? { sale_date: getShawSaleDateISO() } : {}),
+      }) as ShawarmaOrder;
+      toast.success(`Commande #${res.order_number} enregistrée !${saleDate ? ` — ${saleDate}` : ""}`);
       setCart([]); setCustomerName(""); setPayment("cash"); setCartOpen(false);
       void loadOrders();
     } catch (e) { toast.error(e instanceof Error ? e.message : "Erreur"); }
@@ -125,6 +128,7 @@ function ShawarmaPage() {
             customer_name: order.customer_name ?? undefined,
             note: `🥙 Shawarma #${order.order_number}`,
             payment_method: order.payment_method,
+            ...(order.sale_date ? { sale_date: order.sale_date } : {}),
             items: order.items.map((it) => ({
               product_name: it.name,
               unit: "pcs",
@@ -225,12 +229,30 @@ function ShawarmaPage() {
           ))}
         </SelectContent>
       </Select>
+      {saleDate ? (
+        <div className="flex items-center gap-2 rounded-lg border border-amber-400/60 bg-amber-50 dark:bg-amber-950/40 px-3 py-2">
+          <Zap className="h-4 w-4 text-amber-500 flex-shrink-0 animate-pulse" />
+          <input
+            type="date"
+            value={saleDate}
+            max={shawYesterday}
+            onChange={(e) => setSaleDate(e.target.value)}
+            className="flex-1 rounded border border-amber-300 dark:border-amber-700 bg-white dark:bg-amber-900/40 px-2 py-1 text-sm font-medium text-amber-900 dark:text-amber-200 focus:outline-none"
+          />
+          <button onClick={() => setSaleDate("")} className="text-amber-500 hover:text-amber-700 text-xs shrink-0">✕</button>
+        </div>
+      ) : (
+        <Button variant="outline" size="sm" className="w-full text-amber-700 border-amber-300 hover:bg-amber-50 dark:border-amber-700 dark:text-amber-400 dark:hover:bg-amber-950/40" onClick={() => setSaleDate(shawYesterday)}>
+          <CalendarClock className="h-4 w-4 mr-2" />
+          Saisie différée (coupure électricité)
+        </Button>
+      )}
       <Button
         className="w-full h-14 text-lg font-extrabold"
         disabled={!cart.length || submitting}
         onClick={() => { void submitOrder(); }}
       >
-        {submitting ? "Enregistrement…" : cart.length ? `Valider — ${formatXAF(cartTotal)}` : "Panier vide"}
+        {submitting ? "Enregistrement…" : cart.length ? `Valider — ${formatXAF(cartTotal)}${saleDate ? ` — ${saleDate}` : ""}` : "Panier vide"}
       </Button>
     </div>
   );
@@ -503,6 +525,7 @@ function ShawarmaPage() {
                       <div key={order.id} className="rounded-xl border-2 border-border bg-secondary/30 p-4">
                         <div className="flex items-center justify-between mb-2 gap-2">
                           <span className="font-extrabold text-xl font-mono">#{order.order_number}</span>
+                          {order.sale_date && <SaleDateBadge date={order.sale_date} />}
                           <div className="flex items-center gap-1 shrink-0">
                             <span className={cn("text-xs font-bold px-2 py-1 rounded-full border-2", STATUS_COLOR[order.status])}>
                               {STATUS_LABEL[order.status]}
@@ -676,6 +699,7 @@ function KanbanCard({ order, onAdvance, onCancel }: {
     <div className="rounded-xl bg-background border-2 border-border shadow-sm p-4 space-y-3">
       <div className="flex items-center justify-between gap-2">
         <span className="font-extrabold text-3xl tabular-nums text-primary leading-none">#{order.order_number}</span>
+        {order.sale_date && <SaleDateBadge date={order.sale_date} />}
         {order.customer_name && (
           <span className="text-sm font-bold truncate bg-secondary rounded-lg px-2 py-1 max-w-[140px]">
             {order.customer_name}
@@ -1716,5 +1740,14 @@ function ShawarmaChargesTab({ canEdit }: { canEdit: boolean }) {
         </div>
       )}
     </div>
+  );
+}
+
+// Commande saisie après coup (coupure de courant) : date de vente retenue
+function SaleDateBadge({ date }: { date: string }) {
+  return (
+    <span className="inline-flex items-center gap-1 text-xs font-bold rounded-full px-2 py-0.5 bg-amber-100 text-amber-800 border border-amber-300 dark:bg-amber-950/50 dark:text-amber-300 dark:border-amber-700 shrink-0">
+      <CalendarClock className="h-3 w-3" />{new Date(date).toLocaleDateString("fr-FR")}
+    </span>
   );
 }
